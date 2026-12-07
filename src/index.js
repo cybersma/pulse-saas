@@ -67,7 +67,9 @@ function page(model, dashboard = { checks: [], incidents: [] }) {
     lastError: model.last_error,
     lastChecked: model.last_checked_at,
   } : null;
-  const monitors = model.monitors || (monitor ? [{ id: model.monitor_id, name: monitor.name, url: monitor.url }] : []);\n  const monitorOptions = monitors.map(item => '<option value="' + escapeHtml(item.id) + '">' + escapeHtml(item.name) + ' · ' + escapeHtml(item.url) + '</option>').join('');\n  const statusLabels = { up: 'Hoạt động', degraded: 'Chậm', down: 'Đang lỗi', unknown: 'Chưa kiểm tra' };
+  const monitors = model.monitors || (monitor ? [{ id: model.monitor_id, name: monitor.name, url: monitor.url }] : []);
+  const monitorOptions = monitors.map(item => '<option value="' + escapeHtml(item.id) + '">' + escapeHtml(item.name) + ' · ' + escapeHtml(item.url) + '</option>').join('');
+  const statusLabels = { up: 'Hoạt động', degraded: 'Chậm', down: 'Đang lỗi', unknown: 'Chưa kiểm tra' };
   const status = monitor ? (statusLabels[monitor.status] || statusLabels.unknown) : 'Chưa cấu hình';
   const checks = dashboard.checks || [];
   const incidents = dashboard.incidents || [];
