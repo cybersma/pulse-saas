@@ -86,7 +86,12 @@ async function handle(request, env) {
   const accessResponse = await exchangeAccess(request, env.DB);
   if (accessResponse) return accessResponse;
   const user = await currentUser(request, env.DB);
-  if (!user) return Response.redirect('https://cybersma.site/?auth=login', 302);
+  if (!user) {
+    const returnTo = new URL(request.url);
+    returnTo.pathname = '/__sso_callback';
+    returnTo.search = '';
+    return Response.redirect('https://cybersma.site/api/auth/sso/start?return_to=' + encodeURIComponent(returnTo.toString()), 302);
+  }
   const deployment = await findDeployment(request, env.DB, user.id);
   if (!deployment) return new Response('Pulse deployment không tồn tại', { status: 404 });
   const monitorRows = (await env.DB.prepare('SELECT id, name, url, interval_minutes, latency_threshold_ms, status, last_status_code, last_latency_ms, last_error, last_checked_at FROM monitors WHERE owner_user_id = ? AND (deployment_id = ? OR id = ?) ORDER BY created_at ASC').bind(user.id, deployment.id, deployment.monitor_id || '').all()).results || [];
@@ -142,3 +147,4 @@ export default {
     try { return await handle(request, env); } catch (error) { return json({ message: error.message || 'Pulse runtime error' }, 500); }
   },
 };
+
