@@ -1,0 +1,12 @@
+name = "cybersma-pulse"
+main = "src/index.js"
+compatibility_date = "2026-12-04"
+
+[[routes]]
+pattern = "pulse-*.cybersma.site/*"
+zone_name = "cybersma.site"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cybersma-platform"
+database_id = "ce295597-82a2-49cd-8c4a-5181cae3f7fe"
