@@ -87,6 +87,21 @@ async function handle(request, env) {
   if (!user) return Response.redirect('https://cybersma.site/?auth=login', 302);
   const deployment = await findDeployment(request, env.DB, user.id);
   if (!deployment) return new Response('Pulse deployment không tồn tại', { status: 404 });
+  const monitorRows = (await env.DB.prepare('SELECT id, name, url, interval_minutes, latency_threshold_ms, status, last_status_code, last_latency_ms, last_error, last_checked_at FROM monitors WHERE owner_user_id = ? AND (deployment_id = ? OR id = ?) ORDER BY created_at ASC').bind(user.id, deployment.id, deployment.monitor_id || '').all()).results || [];
+  deployment.monitors = monitorRows;
+  if (monitorRows.length) {
+    const primary = monitorRows[0];
+    deployment.monitor_id = primary.id;
+    deployment.monitor_name = primary.name;
+    deployment.monitor_url = primary.url;
+    deployment.interval_minutes = primary.interval_minutes;
+    deployment.latency_threshold_ms = primary.latency_threshold_ms;
+    deployment.monitor_status = primary.status;
+    deployment.last_status_code = primary.last_status_code;
+    deployment.last_latency_ms = primary.last_latency_ms;
+    deployment.last_error = primary.last_error;
+    deployment.last_checked_at = primary.last_checked_at;
+  }
   const url = new URL(request.url);
   const checks = deployment.monitor_id ? (await env.DB.prepare('SELECT status, status_code, latency_ms, error_message, checked_at FROM monitor_checks WHERE monitor_id = ? ORDER BY checked_at DESC LIMIT 20').bind(deployment.monitor_id).all()).results || [] : [];
   const incidents = deployment.monitor_id ? (await env.DB.prepare('SELECT status, severity, message, opened_at FROM monitor_incidents WHERE monitor_id = ? ORDER BY opened_at DESC LIMIT 10').bind(deployment.monitor_id).all()).results || [] : [];
@@ -95,18 +110,23 @@ async function handle(request, env) {
   if (request.method === 'POST' && url.pathname === '/api/pulse/configure') {
     const body = await request.json();
     const name = String(body.name || '').trim();
+    const monitorId = String(body.monitorId || '').trim();
     const target = String(body.url || '').trim();
     const interval = Number(body.intervalMinutes);
     const latency = Number(body.latencyThresholdMs);
     if (!name || name.length > 120 || !/^https?:\/\//i.test(target) || target.length > 500 || ![5, 15, 60].includes(interval) || !Number.isInteger(latency) || latency < 300 || latency > 60000) return json({ message: 'Cấu hình Pulse không hợp lệ' }, 400);
     const now = Math.floor(Date.now() / 1000);
-    const monitorId = deployment.monitor_id || crypto.randomUUID();
-    if (deployment.monitor_id) {
-      await env.DB.prepare('UPDATE monitors SET name = ?, url = ?, interval_minutes = ?, latency_threshold_ms = ?, updated_at = ? WHERE id = ? AND owner_user_id = ?').bind(name, target, interval, latency, now, monitorId, user.id).run();
+    const limitRow = await env.DB.prepare('SELECT json_extract(feature_json, \'$."monitoring.max_monitors"\') AS max_monitors FROM saas_licenses WHERE subscription_id = ?').bind(deployment.subscription_id).first();
+    const monitorLimit = Number(limitRow?.max_monitors);
+    const countRow = await env.DB.prepare('SELECT COUNT(*) AS count FROM monitors WHERE owner_user_id = ? AND (deployment_id = ? OR id = ?)').bind(user.id, deployment.id, deployment.monitor_id || '').first();
+    if (!monitorId && (!Number.isSafeInteger(monitorLimit) || Number(countRow?.count || 0) >= monitorLimit)) return json({ message: Number.isSafeInteger(monitorLimit) ? 'Gói hiện tại cho phép tối đa ' + monitorLimit + ' website' : 'Admin chưa cấu hình quota website cho gói Pulse' }, 409);
+    if (monitorId) {
+      await env.DB.prepare('UPDATE monitors SET name = ?, url = ?, interval_minutes = ?, latency_threshold_ms = ?, updated_at = ? WHERE id = ? AND owner_user_id = ? AND (deployment_id = ? OR id = ?)').bind(name, target, interval, latency, now, monitorId, user.id, deployment.id, deployment.monitor_id || '').run();
     } else {
+      const newMonitorId = crypto.randomUUID();
       await env.DB.batch([
-        env.DB.prepare('INSERT INTO monitors(id, owner_user_id, name, url, interval_minutes, latency_threshold_ms, enabled, status, consecutive_failures, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, \'unknown\', 0, ?, ?)').bind(monitorId, user.id, name, target, interval, latency, now, now),
-        env.DB.prepare('UPDATE saas_deployments SET monitor_id = ?, updated_at = ? WHERE id = ? AND owner_user_id = ?').bind(monitorId, now, deployment.id, user.id),
+        env.DB.prepare('INSERT INTO monitors(id, owner_user_id, deployment_id, name, url, interval_minutes, latency_threshold_ms, enabled, status, consecutive_failures, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, \'unknown\', 0, ?, ?)').bind(newMonitorId, user.id, deployment.id, name, target, interval, latency, now, now),
+        env.DB.prepare('UPDATE saas_deployments SET monitor_id = COALESCE(monitor_id, ?), updated_at = ? WHERE id = ? AND owner_user_id = ?').bind(newMonitorId, now, deployment.id, user.id),
       ]);
     }
     return json({ ok: true, monitorId });
