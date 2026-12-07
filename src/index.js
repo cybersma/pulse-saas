@@ -1,5 +1,5 @@
 const BASE_DOMAIN = 'cybersma.site';
-const SESSION_COOKIE = 'cybersma_session';
+const SESSION_COOKIE = 'pulse_session';
 
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
@@ -25,8 +25,23 @@ function slugFromRequest(request) {
 async function currentUser(request, db) {
   const token = cookie(request, SESSION_COOKIE);
   if (!token) return null;
-  return db.prepare('SELECT u.id, u.name, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?')
+  return db.prepare('SELECT u.id, u.name, u.email FROM pulse_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?')
     .bind(await hashToken(token), Math.floor(Date.now() / 1000)).first();
+}
+
+async function exchangeAccess(request, db) {
+  const rawToken = new URL(request.url).searchParams.get('access');
+  const slug = slugFromRequest(request);
+  if (!rawToken || !slug) return null;
+  const now = Math.floor(Date.now() / 1000);
+  const access = await db.prepare('SELECT pat.*, w.slug FROM pulse_access_tokens pat JOIN saas_deployments d ON d.id = pat.deployment_id JOIN workspaces w ON w.owner_user_id = d.owner_user_id WHERE pat.token_hash = ? AND pat.expires_at > ? AND pat.used_at IS NULL AND w.slug = ? LIMIT 1')
+    .bind(await hashToken(rawToken), now, slug).first();
+  if (!access) return new Response('Pulse access link không hợp lệ hoặc đã hết hạn', { status: 401 });
+  await db.prepare('UPDATE pulse_access_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL').bind(now, access.token_hash).run();
+  const sessionToken = [...crypto.getRandomValues(new Uint8Array(32))].map(value => value.toString(16).padStart(2, '0')).join('');
+  await db.prepare('INSERT INTO pulse_sessions(token_hash, deployment_id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(await hashToken(sessionToken), access.deployment_id, access.user_id, now + 8 * 60 * 60, now).run();
+  return new Response(null, { status: 302, headers: { Location: '/', 'Set-Cookie': SESSION_COOKIE + '=' + sessionToken + '; Max-Age=28800; Path=/; HttpOnly; Secure; SameSite=Lax' } });
 }
 
 async function findDeployment(request, db, userId) {
@@ -48,6 +63,8 @@ function page(model) {
 }
 
 async function handle(request, env) {
+  const accessResponse = await exchangeAccess(request, env.DB);
+  if (accessResponse) return accessResponse;
   const user = await currentUser(request, env.DB);
   if (!user) return Response.redirect('https://cybersma.site/?auth=login', 302);
   const deployment = await findDeployment(request, env.DB, user.id);
