@@ -1,5 +1,12 @@
-const BASE_DOMAIN = 'cybersma.site';
 const SESSION_COOKIE = 'pulse_session';
+
+function platformUrl(env) {
+  return String(env.PLATFORM_URL || '').replace(/\/$/, '');
+}
+
+function baseDomain(env) {
+  return String(env.BASE_DOMAIN || new URL(platformUrl(env)).hostname).toLowerCase();
+}
 
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
@@ -14,9 +21,9 @@ async function hashToken(token) {
   return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 
-function slugFromRequest(request) {
+function slugFromRequest(request, env) {
   const hostname = new URL(request.url).hostname.toLowerCase();
-  const suffix = '.' + BASE_DOMAIN;
+  const suffix = '.' + baseDomain(env);
   if (!hostname.endsWith(suffix)) return null;
   const label = hostname.slice(0, -suffix.length);
   return /^pulse-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(label) ? label.slice(6) : null;
@@ -35,7 +42,7 @@ function clearSessionCookie() {
 
 async function exchangeAccess(request, db) {
   const rawToken = new URL(request.url).searchParams.get('access');
-  const slug = slugFromRequest(request);
+  const slug = slugFromRequest(request, env);
   if (!rawToken || !slug) return null;
   const now = Math.floor(Date.now() / 1000);
   const access = await db.prepare('SELECT pat.*, w.slug FROM pulse_access_tokens pat JOIN saas_deployments d ON d.id = pat.deployment_id JOIN workspaces w ON w.owner_user_id = d.owner_user_id WHERE pat.token_hash = ? AND pat.expires_at > ? AND pat.used_at IS NULL AND w.slug = ? LIMIT 1')
@@ -48,8 +55,8 @@ async function exchangeAccess(request, db) {
   return new Response(null, { status: 302, headers: { Location: '/', 'Set-Cookie': SESSION_COOKIE + '=' + sessionToken + '; Max-Age=28800; Path=/; HttpOnly; Secure; SameSite=Lax' } });
 }
 
-async function findDeployment(request, db, userId) {
-  const slug = slugFromRequest(request);
+async function findDeployment(request, db, userId, env) {
+  const slug = slugFromRequest(request, env);
   if (!slug) return null;
   return db.prepare('SELECT d.*, w.name AS workspace_name, w.slug AS workspace_slug, m.id AS monitor_id, m.name AS monitor_name, m.url AS monitor_url, m.interval_minutes, m.latency_threshold_ms, m.status AS monitor_status, m.last_status_code, m.last_latency_ms, m.last_error, m.last_checked_at FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = ? AND wm.status = \'active\' JOIN saas_deployments d ON d.owner_user_id = w.owner_user_id AND d.product_code = \'website-monitoring\' AND d.status NOT IN (\'stopped\', \'failed\') LEFT JOIN monitors m ON m.id = d.monitor_id WHERE w.slug = ? ORDER BY d.created_at DESC LIMIT 1')
     .bind(userId, slug).first();
@@ -99,9 +106,9 @@ async function handle(request, env) {
     const returnTo = new URL(request.url);
     returnTo.pathname = '/__sso_callback';
     returnTo.search = '';
-    return Response.redirect('https://cybersma.site/api/auth/sso/start?return_to=' + encodeURIComponent(returnTo.toString()), 302);
+    return Response.redirect(platformUrl(env) + '/api/auth/sso/start?return_to=' + encodeURIComponent(returnTo.toString()), 302);
   }
-  const deployment = await findDeployment(request, env.DB, user.id);
+  const deployment = await findDeployment(request, env.DB, user.id, env);
   if (!deployment) return new Response('Pulse deployment không tồn tại', { status: 404 });
   const monitorRows = (await env.DB.prepare('SELECT id, name, url, interval_minutes, latency_threshold_ms, status, last_status_code, last_latency_ms, last_error, last_checked_at FROM monitors WHERE owner_user_id = ? AND (deployment_id = ? OR id = ?) ORDER BY created_at ASC').bind(user.id, deployment.id, deployment.monitor_id || '').all()).results || [];
   deployment.monitors = monitorRows;
@@ -153,7 +160,7 @@ async function handle(request, env) {
 
 export default {
   async fetch(request, env) {
-    if (!slugFromRequest(request)) return new Response('Not found', { status: 404 });
+    if (!slugFromRequest(request, env)) return new Response('Not found', { status: 404 });
     try { return await handle(request, env); } catch (error) { return json({ message: error.message || 'Pulse runtime error' }, 500); }
   },
 };

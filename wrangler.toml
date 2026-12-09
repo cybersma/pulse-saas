@@ -2,6 +2,10 @@ name = "cybersma-pulse"
 main = "src/index.js"
 compatibility_date = "2026-12-04"
 
+[vars]
+BASE_DOMAIN = "cybersma.site"
+PLATFORM_URL = "https://cybersma.site"
+
 [[routes]]
 pattern = "pulse-workspace-e918ba9003464f9.cybersma.site/*"
 zone_name = "cybersma.site"
