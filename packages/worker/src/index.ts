@@ -1,7 +1,7 @@
 /**
- * Blip Worker entry point.
+ * CyberSMA Pulse Worker entry point.
  *
- *   scheduled(): runs every cron tick — probes each site, appends raw points to
+ *   queue(): consumes monitor-check jobs — probes each site, appends raw points to
  *     D1, refreshes the slow SSL/domain probes infrequently, reconciles
  *     incidents, and precomputes the dashboard blobs (summary/history/incidents)
  *     into the kv table.
@@ -10,7 +10,7 @@
  *     from the static dashboard assets (SPA fallback handled by assets config).
  */
 
-import type { Incident, Summary } from "@blip/shared";
+import type { Incident, SiteConfig, Summary } from "@blip/shared";
 import { CONFIG } from "./config.js";
 import {
   clearCookie,
@@ -20,9 +20,11 @@ import {
   historyAllowed,
   jsonAuth,
   loginResponse,
+  platformLoginResponse,
   matchPrincipal,
   meBody,
   scopeFor,
+  verifyPlatformSsoToken,
   type Scope,
 } from "./auth.js";
 import {
@@ -40,6 +42,7 @@ import { EMPTY_STATE, siteStateFor, type WorkerState } from "./state.js";
 import { appendPoint, getKv, prunePoints, setKv } from "./store.js";
 import { buildSiteHistory, buildSummary } from "./summary.js";
 import { iso, MS_PER_DAY, MS_PER_HOUR } from "./time.js";
+import { loadWorkspaceRuntimes, upsertMonitor, type WorkspaceRuntime } from "./runtime-config.js";
 
 const POINTS_RETENTION_MS = 90 * MS_PER_DAY;
 const DEFAULT_SSL_REFRESH_HOURS = 6;
@@ -66,9 +69,9 @@ function resolveSiteHeaders<T extends { headers?: Record<string, string> }>(site
   return { ...site, headers };
 }
 
-async function runChecks(env: Env, now: number): Promise<void> {
+async function runChecksForWorkspace(env: Env, runtime: WorkspaceRuntime, now: number): Promise<void> {
   const db = env.DB;
-  const config = CONFIG;
+  const { workspaceId, deploymentId, config } = runtime;
 
   const refreshHours = Number(env.SSL_REFRESH_HOURS);
   const sslRefreshMs =
@@ -76,7 +79,7 @@ async function runChecks(env: Env, now: number): Promise<void> {
     MS_PER_HOUR;
 
   // 1. Load cross-run state.
-  const loaded = await getKv<WorkerState>(db, "state");
+  const loaded = await getKv<WorkerState>(db, workspaceId, "state");
   const state: WorkerState = loaded
     ? {
         version: loaded.version ?? 1,
@@ -104,7 +107,7 @@ async function runChecks(env: Env, now: number): Promise<void> {
       }
 
       // Append the raw point.
-      await appendPoint(db, site.id, {
+      await appendPoint(db, workspaceId, deploymentId, site.id, {
         t: now,
         s: result.status,
         ms: result.responseTime,
@@ -161,7 +164,7 @@ async function runChecks(env: Env, now: number): Promise<void> {
       // Defensive: record a synthetic down point so the site doesn't silently stall.
       const message = (err as Error).message || "Check crashed";
       try {
-        await appendPoint(db, site.id, { t: now, s: "down", ms: null, e: message });
+        await appendPoint(db, workspaceId, deploymentId, site.id, { t: now, s: "down", ms: null, e: message });
         const ss = siteStateFor(state, site.id);
         ss.lastChecked = iso(now);
         ss.responseTime = null;
@@ -174,17 +177,17 @@ async function runChecks(env: Env, now: number): Promise<void> {
   }
 
   // 3. Prune raw points older than 90 days.
-  await prunePoints(db, now - POINTS_RETENTION_MS);
+  await prunePoints(db, workspaceId, now - POINTS_RETENTION_MS);
 
   // 4. Reconcile incidents (also derives the notification events).
-  const prevIncidents = (await getKv<Incident[]>(db, "incidents")) ?? [];
+  const prevIncidents = (await getKv<Incident[]>(db, workspaceId, "incidents")) ?? [];
   const { incidents, state: nextState, events } = reconcile(prevIncidents, {
     prevState: state,
     results,
     sites: [...config.sites],
     now,
   });
-  await setKv(db, "incidents", incidents);
+  await setKv(db, workspaceId, "incidents", incidents);
 
   // 4b. Send notifications for this tick's transitions. Mutates nextState.alerts
   // for de-dup; never throws (each channel send is caught), so a failing channel
@@ -193,17 +196,24 @@ async function runChecks(env: Env, now: number): Promise<void> {
   if (sent > 0) console.log(`notify: sent ${sent} alert(s) across ${events.length} event(s)`);
 
   // 5. Build precomputed blobs.
-  const summary = await buildSummary(db, config, nextState, incidents, now);
-  await setKv(db, "blob:summary", summary);
-  await setKv(db, "blob:incidents", incidents);
+  const summary = await buildSummary(db, workspaceId, config, nextState, incidents, now);
+  await setKv(db, workspaceId, "blob:summary", summary);
+  await setKv(db, workspaceId, "blob:incidents", incidents);
   for (const site of config.sites) {
-    const history = await buildSiteHistory(db, site, now);
-    await setKv(db, `blob:history:${site.id}`, history);
+    const history = await buildSiteHistory(db, workspaceId, site, now);
+    await setKv(db, workspaceId, `blob:history:${site.id}`, history);
   }
 
   // 6. Persist state.
   nextState.updatedAt = iso(now);
-  await setKv(db, "state", nextState);
+  await setKv(db, workspaceId, "state", nextState);
+}
+
+async function runChecks(env: Env, now: number): Promise<void> {
+  const runtimes = await loadWorkspaceRuntimes(env.DB);
+  for (const runtime of runtimes) {
+    await runChecksForWorkspace(env, runtime, now);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -221,9 +231,20 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-async function serveData(path: string, env: Env, scope: Scope): Promise<Response | null> {
+function healthResponse(): Response {
+  return jsonResponse({
+    status: "ok",
+    product: "website-monitoring",
+    contractVersion: "1",
+    deploymentStatus: "active",
+    timestamp: new Date().toISOString(),
+    db: "D1 connected",
+  });
+}
+
+async function serveData(path: string, env: Env, workspaceId: string, scope: Scope): Promise<Response | null> {
   const db = env.DB;
-  const summary = await getKv<Summary>(db, "blob:summary");
+  const summary = await getKv<Summary>(db, workspaceId, "blob:summary");
 
   if (path === "/data/summary.json") {
     // Empty object 200 keeps the dashboard happy before the first cron tick.
@@ -232,7 +253,7 @@ async function serveData(path: string, env: Env, scope: Scope): Promise<Response
   }
 
   if (path === "/data/incidents.json") {
-    const incidents = (await getKv<Incident[]>(db, "blob:incidents")) ?? [];
+    const incidents = (await getKv<Incident[]>(db, workspaceId, "blob:incidents")) ?? [];
     if (!summary) return jsonResponse(scope === "all" ? incidents : []);
     return jsonResponse(filterIncidents(incidents, summary, scope));
   }
@@ -243,7 +264,7 @@ async function serveData(path: string, env: Env, scope: Scope): Promise<Response
     if (summary && !historyAllowed(id, summary, scope)) {
       return jsonResponse({ error: "forbidden" }, 403);
     }
-    const raw = await getKv<unknown>(db, `blob:history:${id}`);
+    const raw = await getKv<unknown>(db, workspaceId, `blob:history:${id}`);
     if (raw) return jsonResponse(raw);
     // Unknown id → empty history (same shape) rather than a 404 so the SPA renders.
     return jsonResponse({ id, points: [], daily: [] });
@@ -258,13 +279,20 @@ async function serveData(path: string, env: Env, scope: Scope): Promise<Response
 }
 
 export default {
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    // Never throw out of scheduled — wrap the whole run.
-    ctx.waitUntil(
-      runChecks(env, Date.now()).catch((err) => {
-        console.error("scheduled run failed:", (err as Error).message);
-      }),
-    );
+  async queue(batch: MessageBatch<{ type?: string; scheduledAt?: string; source?: string }>, env: Env): Promise<void> {
+    for (const message of batch.messages) {
+      if (message.body?.type !== "pulse.monitor-check") {
+        message.ack();
+        continue;
+      }
+      try {
+        await runChecks(env, Date.now());
+        message.ack();
+      } catch (err) {
+        console.error("pulse monitor-check failed:", (err as Error).message);
+        message.retry();
+      }
+    }
   },
 
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
@@ -295,6 +323,62 @@ export default {
       }
       return loginResponse(principal, env);
     }
+    if (path === "/__sso_callback") {
+      const access = url.searchParams.get("access") || "";
+      if (!access) return Response.redirect(new URL("/__pulse_access", request.url).toString(), 302);
+      try {
+        const identity = await verifyPlatformSsoToken(access, env);
+        const sessionResponse = await platformLoginResponse(identity, env);
+        const headers = new Headers(sessionResponse.headers);
+        headers.set("location", "/");
+        return new Response(null, { status: 302, headers });
+      } catch (error) {
+        return new Response(error instanceof Error ? error.message : "SSO không thành công", { status: 401 });
+      }
+    }
+    if (path === "/__pulse_access") {
+      const access = url.searchParams.get("access") || "";
+      if (access) return Response.redirect(new URL(`/__sso_callback?access=${encodeURIComponent(access)}`, request.url).toString(), 302);
+      const startUrl = env.PLATFORM_SSO_START_URL;
+      if (!startUrl) return new Response("SSO Platform chưa được cấu hình", { status: 503 });
+      const target = new URL(startUrl);
+      target.searchParams.set("product", "website-monitoring");
+      target.searchParams.set("return_to", `${url.origin}/__sso_callback`);
+      return Response.redirect(target.toString(), 302);
+    }
+    if (path === "/api/health") return healthResponse();
+    if (path === "/api/integrations/portal/health") {
+      const expected = env.PORTAL_SERVICE_TOKEN || env.PLATFORM_SSO_SERVICE_TOKEN;
+      if (!expected || request.headers.get("x-portal-service-token") !== expected) {
+        return jsonResponse({ error: "Portal service chưa được xác thực" }, 401);
+      }
+      return healthResponse();
+    }
+    if (path === "/api/monitors") {
+      const session = await getSession(request, env);
+      if (!session?.workspaceId) return jsonResponse({ error: "Chưa đăng nhập workspace" }, 401);
+      if (request.method === "GET") {
+        const rows = await env.DB.prepare(
+          "SELECT monitor_id AS monitorId, deployment_id AS deploymentId, config_json AS configJson, enabled, updated_at AS updatedAt FROM pulse_monitor_configs WHERE workspace_id = ? ORDER BY updated_at DESC",
+        ).bind(session.workspaceId).all();
+        return jsonResponse({ workspaceId: session.workspaceId, monitors: rows.results ?? [] });
+      }
+      if (request.method === "POST") {
+        try {
+          const body = (await request.json()) as { monitorId?: string; deploymentId?: string; config?: SiteConfig };
+          const monitorId = body.monitorId?.trim();
+          const deploymentId = body.deploymentId?.trim();
+          if (!monitorId || !deploymentId || !body.config?.name || !body.config?.url) {
+            return jsonResponse({ error: "monitorId, deploymentId, config.name và config.url là bắt buộc" }, 400);
+          }
+          await upsertMonitor(env.DB, { workspaceId: session.workspaceId, deploymentId, monitorId, config: body.config });
+          return jsonResponse({ ok: true, workspaceId: session.workspaceId, monitorId }, 201);
+        } catch {
+          return jsonResponse({ error: "Không thể lưu monitor" }, 400);
+        }
+      }
+      return jsonResponse({ error: "method not allowed" }, 405);
+    }
     if (path === "/auth/logout") {
       const res = jsonAuth({ authenticated: false });
       res.headers.append("set-cookie", clearCookie());
@@ -320,7 +404,7 @@ export default {
         return jsonResponse({ error: "unauthorized" }, 401);
       }
       const scope = scopeFor(session, access);
-      const res = await serveData(path, env, scope);
+      const res = await serveData(path, env, session?.workspaceId ?? "legacy", scope);
       if (res) return res;
       return jsonResponse({ error: "not found" }, 404);
     }

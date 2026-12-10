@@ -10,8 +10,8 @@
  *   2. creates the D1 database (if needed) and writes its id into wrangler.toml
  *   3. applies the schema to the remote DB
  *   4. sets the custom-domain route in wrangler.toml
- *   5. sets the secrets your config needs (auto-generates BLIP_SESSION_SECRET,
- *      auto-detects every ${ENV_VAR} referenced in blip.config.yaml, prompts for
+ *   5. sets the secrets your config needs (auto-generates PULSE_SESSION_SECRET,
+ *      auto-detects every ${ENV_VAR} referenced in pulse.config.yaml, prompts for
  *      any that aren't set yet)
  *   6. deploys the Worker
  *
@@ -30,8 +30,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
 const WORKER_DIR = join(ROOT, "packages", "worker");
 const WRANGLER_TOML = join(WORKER_DIR, "wrangler.toml");
-const CONFIG_PATH = join(ROOT, "blip.config.yaml");
-const DB_NAME = "blip-db";
+const CONFIG_PATH = join(ROOT, "pulse.config.yaml");
+const DB_NAME = "pulse-db";
 
 const tty = stdout.isTTY;
 const c = (code, s) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -94,7 +94,7 @@ function getArg(flag) {
  */
 export function detectSecrets(config) {
   const needed = new Map(); // name -> { hint, generate? }
-  needed.set("BLIP_SESSION_SECRET", { hint: "cookie signing key", generate: true });
+  needed.set("PULSE_SESSION_SECRET", { hint: "cookie signing key", generate: true });
   for (const m of config.matchAll(/\$\{([A-Z0-9_]+)\}/g)) {
     needed.set(m[1], { hint: "from blip.config.yaml" });
   }
@@ -131,14 +131,14 @@ channels:
   // …a principal WITHOUT an inline password gets a derived BLIP_PW_<ID>…
   assert.ok(got.has("BLIP_PW_ACME_CLIENT"), "derived pw for password-less principal");
   // …and the session key is always present and marked for generation.
-  assert.equal(got.get("BLIP_SESSION_SECRET").generate, true);
+  assert.equal(got.get("PULSE_SESSION_SECRET").generate, true);
   stdout.write("deploy.mjs selfcheck: ok\n");
   exit(0);
 }
 
 async function main() {
-  stdout.write(`\n${bold(green("⚡ Blip — deploy to Cloudflare"))}\n`);
-  if (!existsSync(CONFIG_PATH)) die("No blip.config.yaml — run `npm run setup` first.");
+  stdout.write(`\n${bold(green("⚡ CyberSMA Pulse — deploy to Cloudflare"))}\n`);
+  if (!existsSync(CONFIG_PATH)) die("No pulse.config.yaml — run `npm run setup` first.");
   let toml = readFileSync(WRANGLER_TOML, "utf8");
   const config = readFileSync(CONFIG_PATH, "utf8");
 

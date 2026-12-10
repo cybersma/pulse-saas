@@ -1,0 +1,28 @@
+# CyberSMA Pulse local/deployment configuration.
+# Copy to the repository root as pulse.config.yaml.
+version: 1
+brand:
+  name: CyberSMA Pulse
+  tagline: Theo dõi uptime, API và dịch vụ của workspace.
+  primaryColor: "#1a73e8"
+  website: https://cybersma.site
+defaults:
+  timeoutMs: 10000
+  retries: 2
+  degradedThresholdMs: 2000
+  maxHistoryPoints: 2016
+  sslWarnDays: 30
+  domainWarnDays: [30, 15, 7]
+  userAgent: "CyberSMA-Pulse/0.1 (+https://cybersma.site)"
+groups: []
+sites:
+  - id: cybersma-platform
+    name: CyberSMA Platform
+    url: https://cybersma.site/api/health
+    public: true
+    expectedStatus: 200
+access:
+  publicStatusPage: true
+  publicDashboard: false
+  principals: []
+channels: []

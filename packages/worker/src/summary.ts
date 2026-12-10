@@ -33,11 +33,12 @@ import { iso, MS_PER_DAY } from "./time.js";
  */
 export async function buildSiteHistory(
   db: D1Database,
+  workspaceId: string,
   site: ResolvedSite,
   now: number = Date.now(),
 ): Promise<SiteHistory> {
-  const points = await pointsSince(db, site.id, now - 7 * MS_PER_DAY);
-  const daily = await dailyRollups(db, site.id, 90);
+  const points = await pointsSince(db, workspaceId, site.id, now - 7 * MS_PER_DAY);
+  const daily = await dailyRollups(db, workspaceId, site.id, 90);
   return { id: site.id, points, daily };
 }
 
@@ -50,13 +51,13 @@ interface SiteStatsResult {
   spark: Status[];
 }
 
-async function siteStats(db: D1Database, siteId: string, now: number): Promise<SiteStatsResult> {
+async function siteStats(db: D1Database, workspaceId: string, siteId: string, now: number): Promise<SiteStatsResult> {
   const [w24, w7, w30, w90, spark] = await Promise.all([
-    windowStats(db, siteId, now - MS_PER_DAY),
-    windowStats(db, siteId, now - 7 * MS_PER_DAY),
-    windowStats(db, siteId, now - 30 * MS_PER_DAY),
-    windowStats(db, siteId, now - 90 * MS_PER_DAY),
-    recentSpark(db, siteId, 45),
+    windowStats(db, workspaceId, siteId, now - MS_PER_DAY),
+    windowStats(db, workspaceId, siteId, now - 7 * MS_PER_DAY),
+    windowStats(db, workspaceId, siteId, now - 30 * MS_PER_DAY),
+    windowStats(db, workspaceId, siteId, now - 90 * MS_PER_DAY),
+    recentSpark(db, workspaceId, siteId, 45),
   ]);
   return {
     uptime24h: w24.uptime,
@@ -70,6 +71,7 @@ async function siteStats(db: D1Database, siteId: string, now: number): Promise<S
 
 async function buildSiteSummary(
   db: D1Database,
+  workspaceId: string,
   site: ResolvedSite,
   state: WorkerState,
   now: number,
@@ -77,7 +79,7 @@ async function buildSiteSummary(
   const ss = state.sites[site.id];
   const stats = site.paused
     ? { uptime24h: 1, uptime7d: 1, uptime30d: 1, uptime90d: 1, avgResponse24h: null, spark: [] as Status[] }
-    : await siteStats(db, site.id, now);
+    : await siteStats(db, workspaceId, site.id, now);
 
   const status: Status = site.paused ? "up" : ss?.lastStatus ?? "down";
 
@@ -111,6 +113,7 @@ async function buildSiteSummary(
 
 export async function buildSummary(
   db: D1Database,
+  workspaceId: string,
   config: ResolvedConfig,
   state: WorkerState,
   incidents: Incident[],
@@ -118,7 +121,7 @@ export async function buildSummary(
 ): Promise<Summary> {
   const siteSummaries: SiteSummary[] = [];
   for (const site of config.sites) {
-    siteSummaries.push(await buildSiteSummary(db, site, state, now));
+    siteSummaries.push(await buildSiteSummary(db, workspaceId, site, state, now));
   }
 
   // ---- totals (paused sites excluded from up/down/degraded tallies) ----

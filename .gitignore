@@ -18,6 +18,8 @@ packages/dashboard/dist/
 # (config/blip.config.example.yaml is tracked; the engine falls back to it.)
 /blip.config.yaml
 /blip.config.yaml.bak
+/pulse.config.yaml
+/pulse.config.yaml.bak
 
 # logs
 *.log

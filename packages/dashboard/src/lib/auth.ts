@@ -2,7 +2,7 @@ import { createContext, useContext } from "react";
 import type { Role, SiteSummary, GroupSummary } from "@blip/shared";
 
 /**
- * Client-side auth state for the Blip dashboard.
+ * Client-side auth state for the CyberSMA Pulse dashboard.
  *
  * Security note: this module is UX-only. The real boundary is the Cloudflare
  * Worker, which signs an HttpOnly session cookie and filters every `/data/*`
@@ -182,7 +182,7 @@ export interface AuthContextValue {
   publicDashboard: boolean;
   /** True until the first `GET /auth/me` resolves. */
   loading: boolean;
-  /** Attempt a password login; refreshes state on success. */
+  /** Legacy native-login hook retained for compatibility; Pulse UI uses SSO. */
   login: (password: string) => Promise<LoginResult>;
   /** Log out and reset to the unauthenticated state. */
   logout: () => Promise<void>;

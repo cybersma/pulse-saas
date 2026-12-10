@@ -33,6 +33,6 @@ export function useBrand(brand: BrandConfig | undefined) {
 
   useEffect(() => {
     const name = brand?.name?.trim();
-    document.title = name ? `${name} — Status` : "Blip — Status";
+    document.title = name ? `${name} — Monitoring` : "CyberSMA Pulse — Monitoring";
   }, [brand?.name]);
 }

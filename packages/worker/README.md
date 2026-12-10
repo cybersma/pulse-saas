@@ -5,7 +5,8 @@ instead of a server or CI job, **one Worker** does everything.
 
 ## What it does
 
-- **Runs checks on a Cron Trigger** (every 5 minutes) — HTTP, TCP, plus
+- **Consumes monitor-check jobs from the central Scheduler Queue** (every 5
+  minutes) — HTTP, TCP, plus
   best-effort SSL + domain-expiry probes.
 - **Stores results in D1** (Cloudflare's SQLite): raw history in `points`, and
   JSON state + precomputed blobs in `kv`.
@@ -14,7 +15,7 @@ instead of a server or CI job, **one Worker** does everything.
 
 ```
                  ┌──────────────────────── Cloudflare Worker ───────────────────────┐
-  cron (*/5) ──▶ │ scheduled(): probe sites → append points → reconcile incidents →  │
+  platform cron ─▶ Scheduler Queue ─▶ │ queue(): probe sites → append points → reconcile incidents → │
                  │              precompute blob:summary / blob:history:* / blob:incidents
                  │                                   │                                │
    browser ────▶ │ fetch(): /data/*.json ───────────┘  (served from D1 kv)           │
@@ -74,10 +75,10 @@ SSL **and** domain (RDAP) probes are slow/rate-limited, they refresh only every
 
 | File | Purpose |
 | --- | --- |
-| `wrangler.toml` | Worker config: cron, D1 binding, static assets. |
+| `wrangler.toml` | Worker config: Queue consumer, D1 binding, static assets. |
 | `schema.sql` | D1 tables `points` + `kv`. |
 | `scripts/gen-config.mjs` | Embeds the resolved config → `src/config.generated.ts`. |
-| `src/index.ts` | `scheduled` + `fetch` entry point. |
+| `src/index.ts` | `queue` + `fetch` entry point. |
 | `src/checks.ts` | HTTP / TCP / domain (RDAP) / SSL (crt.sh) probes. |
 | `src/store.ts` | D1 helpers over `points` + `kv`. |
 | `src/summary.ts` | Builds `Summary` + per-site `SiteHistory`. |

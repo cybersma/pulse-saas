@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
-const CONFIG_PATH = join(ROOT, "blip.config.yaml");
+const CONFIG_PATH = join(ROOT, "pulse.config.yaml");
 const BAK_PATH = `${CONFIG_PATH}.bak`;
 
 // ── tiny ANSI helpers (degrade gracefully if not a TTY) ─────────────────────
@@ -107,14 +107,14 @@ function yamlStr(value) {
 
 // ── wizard ───────────────────────────────────────────────────────────────────
 async function main() {
-  stdout.write(`\n${bold(green("⚡ Blip setup"))}\n`);
-  stdout.write(dim("Let's build your blip.config.yaml. Press Ctrl-C any time to abort.\n\n"));
+  stdout.write(`\n${bold(green("⚡ CyberSMA Pulse setup"))}\n`);
+  stdout.write(dim("Let's build your pulse.config.yaml. Press Ctrl-C any time to abort.\n\n"));
 
   // 1) Branding
   stdout.write(bold("1) Branding\n"));
-  const brandName = await ask("  Brand name", "Blip");
+  const brandName = await ask("  Brand name", "CyberSMA Pulse");
   const tagline = await ask("  Tagline", "Real-time status for everything we run.");
-  const primaryColor = await ask("  Primary color (hex)", "#22c55e");
+  const primaryColor = await ask("  Primary color (hex)", "#1a73e8");
 
   // 2) Sites
   stdout.write(`\n${bold("2) Sites to monitor")}\n`);
@@ -181,7 +181,7 @@ async function main() {
   await writeFile(CONFIG_PATH, yaml, "utf8");
 
   // ── next steps ──
-  stdout.write(`\n${bold(green("✓ Wrote blip.config.yaml"))} ${dim("(gitignored — safe for real values)")}\n\n`);
+  stdout.write(`\n${bold(green("✓ Wrote pulse.config.yaml"))} ${dim("(gitignored — safe for real values)")}\n\n`);
   stdout.write(`${bold("Preview locally:")}\n`);
   stdout.write(`  ${cyan("1.")} npm install\n`);
   stdout.write(`  ${cyan("2.")} npm run seed     ${dim("# generate demo data")}\n`);

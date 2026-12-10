@@ -1,5 +1,5 @@
 /**
- * Worker-side access control for Blip.
+ * Worker-side access control for CyberSMA Pulse.
  *
  * - Authentication: a password (per principal) is checked against the Worker
  *   secret BLIP_PW_<ID>. On match we issue an HMAC-signed, HttpOnly session
@@ -21,13 +21,16 @@ import {
 import type { AccessConfig, Principal } from "./config-types.js";
 import type { Env } from "./env.js";
 
-const COOKIE_NAME = "blip_session";
+const COOKIE_NAME = "pulse_session";
 const SESSION_TTL_SEC = 12 * 60 * 60; // 12h
 
 export interface Session {
   pid: string;
   role: Role;
   label: string;
+  email?: string;
+  workspaceId?: string;
+  workspaceRole?: string;
   groups: string[];
   sites: string[];
   exp: number; // epoch seconds
@@ -120,7 +123,7 @@ function readCookie(request: Request, name: string): string | null {
 }
 
 export async function getSession(request: Request, env: Env): Promise<Session | null> {
-  const secret = env.BLIP_SESSION_SECRET;
+  const secret = env.PULSE_SESSION_SECRET || env.BLIP_SESSION_SECRET;
   if (!secret) return null;
   const token = readCookie(request, COOKIE_NAME);
   if (!token) return null;
@@ -189,7 +192,7 @@ export function matchPrincipal(
 }
 
 export async function loginResponse(principal: Principal, env: Env): Promise<Response> {
-  const secret = env.BLIP_SESSION_SECRET;
+  const secret = env.PULSE_SESSION_SECRET || env.BLIP_SESSION_SECRET;
   if (!secret) return jsonAuth({ authenticated: false, error: "server misconfigured" }, 500);
   const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SEC;
   const session: Session = {
@@ -198,6 +201,77 @@ export async function loginResponse(principal: Principal, env: Env): Promise<Res
     label: principal.label,
     groups: principal.groups ?? [],
     sites: principal.sites ?? [],
+    exp,
+  };
+  const token = await signSession(session, secret);
+  const res = jsonAuth(meBody(session, true));
+  res.headers.append("set-cookie", sessionCookie(token, SESSION_TTL_SEC));
+  return res;
+}
+
+export interface PlatformSsoIdentity {
+  email: string;
+  name?: string;
+  workspaceId: string;
+  workspaceRole?: string;
+}
+
+/**
+ * Exchange the one-time CyberSMA Platform access token for a Pulse identity.
+ * The Platform remains the authority for workspace membership and product
+ * entitlement; Pulse only creates its own local session after verification.
+ */
+export async function verifyPlatformSsoToken(
+  rawToken: string,
+  env: Env,
+): Promise<PlatformSsoIdentity> {
+  const verifyUrl = env.PLATFORM_SSO_VERIFY_URL;
+  const serviceToken = env.PLATFORM_SSO_SERVICE_TOKEN || env.PORTAL_SERVICE_TOKEN;
+  if (!verifyUrl || !serviceToken) throw new Error("SSO Platform chưa được cấu hình");
+  const response = await fetch(verifyUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-portal-service-token": serviceToken },
+    body: JSON.stringify({ token: rawToken }),
+  });
+  const body = (await response.json().catch(() => ({}))) as {
+    error?: string; message?: string; productCode?: string; email?: string; name?: string;
+    workspaceId?: string; workspaceRole?: string;
+    user?: { email?: string; name?: string; fullName?: string; workspaceId?: string; workspaceRole?: string };
+  };
+  const user: {
+    email?: string; name?: string; fullName?: string; workspaceId?: string; workspaceRole?: string;
+  } = body.user ?? body;
+  const email = user.email?.trim() ?? "";
+  const workspaceId = user.workspaceId?.trim() ?? "";
+  if (!response.ok || !["website-monitoring", "pulse"].includes(body.productCode ?? "")) {
+    throw new Error(body.error || body.message || "SSO token không hợp lệ hoặc đã hết hạn");
+  }
+  if (!email || !workspaceId) throw new Error("SSO không cung cấp email/workspace");
+  if (env.CYBERSMA_WORKSPACE_ID && env.CYBERSMA_WORKSPACE_ID !== workspaceId) {
+    throw new Error("Tài khoản không thuộc workspace của Pulse này");
+  }
+  return {
+    email,
+    name: user.name ?? user.fullName,
+    workspaceId,
+    workspaceRole: user.workspaceRole,
+  };
+}
+
+/** Create a product session from a verified Platform identity. */
+export async function platformLoginResponse(identity: PlatformSsoIdentity, env: Env): Promise<Response> {
+  const secret = env.PULSE_SESSION_SECRET || env.BLIP_SESSION_SECRET;
+  if (!secret) return jsonAuth({ authenticated: false, error: "server misconfigured" }, 500);
+  const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SEC;
+  const session: Session = {
+    pid: identity.email,
+    label: identity.name || identity.email,
+    email: identity.email,
+    workspaceId: identity.workspaceId,
+    workspaceRole: identity.workspaceRole,
+    role: identity.workspaceRole === "owner" || identity.workspaceRole === "admin" ? "ADMIN" : "VIEWER",
+    groups: [],
+    sites: [],
     exp,
   };
   const token = await signSession(session, secret);
@@ -231,6 +305,9 @@ export function meBody(
     authenticated: true,
     role: session.role,
     label: session.label,
+    ...(session.email ? { email: session.email } : {}),
+    ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}),
+    ...(session.workspaceRole ? { workspaceRole: session.workspaceRole } : {}),
     scope,
     publicStatusPage,
     publicDashboard,

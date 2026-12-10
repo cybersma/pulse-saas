@@ -172,7 +172,7 @@ export default function Sites() {
       ) : rows.length === 0 ? (
         <EmptyState
           title={search ? "No sites match your search" : "No sites configured"}
-          hint={search ? "Try a different query." : "Add sites in blip.config.yaml."}
+          hint={search ? "Try a different query." : "Add sites in pulse.config.yaml."}
         />
       ) : (
         <Card className="overflow-hidden p-0">

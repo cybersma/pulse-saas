@@ -1,11 +1,11 @@
 {
-  "name": "blip",
+  "name": "cybersma-pulse",
   "version": "0.1.0",
   "private": true,
-  "description": "Free, serverless uptime monitoring & status pages on a single Cloudflare Worker + D1. $0/month, no server to run.",
+  "description": "CyberSMA Pulse — free, serverless uptime monitoring and status pages on Cloudflare Worker + D1.",
   "license": "MIT",
   "author": "Kazi Shiplu",
-  "homepage": "https://github.com/warlock277/blip#readme",
+  "homepage": "https://cybersma.site",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/warlock277/blip.git"

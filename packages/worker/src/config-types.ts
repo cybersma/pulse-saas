@@ -17,8 +17,10 @@ import type {
 } from "@blip/shared";
 
 /**
- * A login principal. The password is NOT embedded — it is read at runtime from
- * the Worker secret `BLIP_PW_<ID>` (uppercased id). Scope (groups/sites) only
+ * A legacy native-login principal. Pulse production access uses CyberSMA SSO;
+ * password fields remain only for compatibility with standalone deployments.
+ * The password is NOT embedded — it is read at runtime from the Worker secret
+ * `BLIP_PW_<ID>` (uppercased id). Scope (groups/sites) only
  * applies to CLIENT/VIEWER; SUPER_ADMIN/ADMIN always see everything.
  */
 export interface Principal {

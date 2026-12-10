@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ Blip
+# ⚡ CyberSMA Pulse
 
 ### Free, serverless uptime monitoring & status pages — powered by Cloudflare Workers.
 **$0/month. One Worker. No server to run.**
@@ -19,7 +19,7 @@
 
 ---
 
-Blip is a **single Cloudflare Worker** that monitors your websites, APIs, TLS
+CyberSMA Pulse is a **single Cloudflare Worker** that monitors your websites, APIs, TLS
 certificates, and domains on a cron trigger, stores results in **Cloudflare D1**
 (managed SQLite), and serves a beautiful **React status page + admin dashboard**
 straight from the same Worker. Built for agencies, teams, and homelabbers:
@@ -33,10 +33,10 @@ multi-tenant groups, RBAC, and client-scoped dashboards out of the box.
 - 🔎 **Rich checks** — HTTP status, keyword present/absent, **JSON-body assertions**, raw **TCP** ports, **TLS cert** expiry, and **domain** expiry.
 - ⚡ **Fast dashboard** — React + Vite SPA with 24h / 7d / 30d / 90d graphs and incident history, served from the edge.
 - 🏢 **Multi-tenant** — group sites by client/product/region.
-- 🔐 **Built-in RBAC** — `SUPER_ADMIN` / `ADMIN` / `CLIENT` / `VIEWER`, password auth at the edge, with client-scoped views.
+- 🔐 **Workspace SSO** — CyberSMA authenticates workspace members; Pulse creates its own product session and applies workspace-scoped RBAC.
 - 🔔 **Notifications** — Telegram, Email (Resend), Discord, Slack, and a generic webhook, with per-channel routing + flapping suppression.
 - 🎨 **White-label ready** — your name, colors, logo on a custom domain.
-- 🧩 **One typed config** — a single `blip.config.yaml`, validated against shared TypeScript types.
+- 🧩 **One typed config** — a single `pulse.config.yaml`, validated against shared TypeScript types.
 
 ## 🖼️ Screenshots
 
@@ -56,7 +56,7 @@ A branded, standalone page you can share with users — grouped components and 9
 
 ```mermaid
 flowchart TD
-    CFG[blip.config.yaml] -->|embedded at build| WORKER
+    CFG[pulse.config.yaml] -->|embedded at build| WORKER
 
     subgraph WORKER["Cloudflare Worker"]
         CRON["scheduled() · cron */5<br/>probe sites: HTTP · TCP · SSL · domain"]
@@ -73,7 +73,7 @@ flowchart TD
 <summary>ASCII fallback</summary>
 
 ```
-blip.config.yaml  (embedded into the Worker at build time)
+pulse.config.yaml  (embedded into the Worker at build time)
       │
       ▼
 ┌──────────────── Cloudflare Worker ────────────────┐
@@ -120,12 +120,12 @@ from the same URL.
 
 ## ⚙️ Configuration
 
-Everything lives in one file, `blip.config.yaml`:
+Everything lives in one file, `pulse.config.yaml`:
 
 ```yaml
 version: 1
 brand:
-  name: Blip
+  name: CyberSMA Pulse
   primaryColor: "#22c55e"
 sites:
   - name: My Site
@@ -170,9 +170,10 @@ payload shape: **[docs/notifications.md](docs/notifications.md)**.
 ## 🔐 Access control
 
 Four roles — **`SUPER_ADMIN` · `ADMIN` · `CLIENT` · `VIEWER`** — configured under
-`access:` in `blip.config.yaml` and enforced **by the Worker** with password auth
-at the edge. Clients see only their own groups and sites. A public status page
-(public sites only) can be served without login.
+workspace members authenticate through CyberSMA SSO. Pulse creates a local
+product session after the Platform verifies workspace membership and license.
+Clients see only their own groups and sites. A public status page (public sites
+only) can be served without login.
 
 > 🔒 Details, principal/password setup, and how to put Cloudflare Access in front
 > of the admin pages: **[docs/access-control.md](docs/access-control.md)**.
@@ -202,9 +203,9 @@ cached and refreshed only every few hours:
 Need more? Raise the interval, or split across multiple Workers. The free tier
 covers 100k Worker requests/day — far more than a 5-minute cron consumes.
 
-## 🆚 Blip vs Upptime vs Uptime Kuma
+## 🆚 CyberSMA Pulse vs Upptime vs Uptime Kuma
 
-| | **Blip** | Upptime | Uptime Kuma |
+| | **CyberSMA Pulse** | Upptime | Uptime Kuma |
 |---|:---:|:---:|:---:|
 | Hosting model | **One Cloudflare Worker + D1** | GitHub Actions + Pages | **Self-hosted server** |
 | Needs a server | ❌ | ❌ | ✅ |
@@ -218,7 +219,7 @@ covers 100k Worker requests/day — far more than a 5-minute cron consumes.
 | Status page | ✅ | ✅ | ✅ |
 
 ⚠️ = partial / via plugins or workarounds. _Both Upptime and Uptime Kuma are
-great projects — pick Blip when you want serverless **and** multi-tenant RBAC
+great projects — pick CyberSMA Pulse when you want serverless **and** multi-tenant RBAC
 **and** homelab monitoring without exposing ports._
 
 ## 🗺️ Roadmap
@@ -250,11 +251,11 @@ npm run typecheck && npm test && npm run build   # what CI runs
 
 ## 📄 License
 
-[MIT](LICENSE) © Blip contributors. White-label it, ship it to clients, make it
-yours.
+[MIT](LICENSE) applies to the upstream and derivative code. See [NOTICE](NOTICE)
+for attribution and the CyberSMA-specific modifications.
 
 <div align="center">
 
-**If Blip saves you a monitoring bill, give it a ⭐ — it helps a lot.**
+**If CyberSMA Pulse saves you a monitoring bill, give it a ⭐ — it helps a lot.**
 
 </div>

@@ -86,7 +86,7 @@ export default function Settings() {
       <div className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
         <Info className="-mt-0.5 mr-1.5 inline size-4" />
         Configuration is edited in the repository (
-        <code className="rounded bg-background px-1 py-0.5 text-xs">blip.config.yaml</code>), not
+        <code className="rounded bg-background px-1 py-0.5 text-xs">pulse.config.yaml</code>), not
         here. Commit a change and the next monitoring run picks it up.
       </div>
 
@@ -102,7 +102,7 @@ export default function Settings() {
               <Skeleton className="h-24 w-full" />
             ) : (
               <dl className="space-y-2.5 text-sm">
-                <Row label="Name" value={brand?.name ?? "Blip"} />
+                <Row label="Name" value={brand?.name ?? "CyberSMA Pulse"} />
                 <Row label="Tagline" value={brand?.tagline ?? "—"} />
                 <Row
                   label="Accent"
@@ -182,11 +182,9 @@ export default function Settings() {
               )}
               . Your scope is{" "}
               <span className="font-medium text-foreground">{scopeSummary}</span>. Access is
-              configured in{" "}
-              <code className="rounded bg-muted px-1 py-0.5 text-xs">blip.config.yaml</code> under{" "}
-              <code className="rounded bg-muted px-1 py-0.5 text-xs">access.principals</code>, with
-              passwords stored as Cloudflare Worker secrets. The Worker enforces access at the edge
-              and filters all data server-side — the roles below only shape what the UI reveals.
+              configured by CyberSMA workspace SSO. The Worker verifies the workspace identity,
+              creates a Pulse session, and filters all data server-side — the roles below only shape
+              what the UI reveals.
             </CardDescription>
             <ul className="grid gap-3 sm:grid-cols-2">
               {ROLES.map((r) => (
@@ -215,12 +213,10 @@ export default function Settings() {
 
       <div className="mt-6 flex flex-wrap items-center gap-3 text-sm">
         <a
-          href="https://github.com/warlock277/blip"
-          target="_blank"
-          rel="noreferrer"
+          href="https://cybersma.site"
           className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 font-medium hover:bg-accent"
         >
-          <Github className="size-4" /> Source &amp; docs
+          <Github className="size-4" /> CyberSMA docs
           <ExternalLink className="size-3.5 opacity-60" />
         </a>
         <span className="text-muted-foreground">

@@ -116,12 +116,12 @@ export default function Status() {
   );
 
   const brand = data?.brand;
-  const brandName = brand?.name?.trim() || "Blip";
+  const brandName = brand?.name?.trim() || "CyberSMA Pulse";
 
   // The Worker returned 401 for /data/summary.json (status page not public and
   // viewer not logged in) or the viewer asked to sign in → show the login card.
   if ((unauthorized && !auth.authenticated) || showLogin) {
-    return <LoginScreen brandName={brandName} onSuccess={() => setShowLogin(false)} />;
+    return <LoginScreen brandName={brandName} />;
   }
 
   return (
@@ -229,12 +229,10 @@ export default function Status() {
           <span className="inline-flex items-center gap-1.5">
             Powered by{" "}
             <a
-              href="https://github.com/warlock277/blip"
-              target="_blank"
-              rel="noreferrer"
+              href="https://cybersma.site"
               className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary"
             >
-              <Heart className="size-3.5 fill-primary text-primary" /> Blip
+              <Heart className="size-3.5 fill-primary text-primary" /> CyberSMA Pulse
             </a>
           </span>
           {brand?.supportUrl && (

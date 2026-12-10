@@ -7,21 +7,18 @@ interface LogoProps {
   name?: string;
 }
 
-/** Blip heartbeat mark + wordmark. Uses brand logo when provided. */
-export function Logo({ className, logoUrl, name = "Blip" }: LogoProps) {
+/** CyberSMA Pulse mark + wordmark. Uses a workspace logo when provided. */
+export function Logo({ className, logoUrl, name = "CyberSMA Pulse" }: LogoProps) {
   return (
     <div className={cn("flex items-center gap-2.5", className)}>
       {logoUrl ? (
         <img src={logoUrl} alt={name} className="size-7 rounded-md object-contain" />
       ) : (
         <span className="flex size-7 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
-          {/* Radar "blip": a dot emitting two signal arcs. */}
+          {/* CyberSMA Pulse mark: a dot with monitoring signal arcs. */}
           <svg viewBox="0 0 32 32" className="size-5" aria-hidden="true">
-            <g fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
-              <path d="M10.6 19.2a7.2 7.2 0 0 1 10.8 0" />
-              <path d="M6.8 14.8a12.8 12.8 0 0 1 18.4 0" />
-            </g>
-            <circle cx="16" cy="22.4" r="2.7" fill="currentColor" />
+            <path d="M4 17h6l2.2-7 4.1 13 2.8-8H28" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="4" cy="17" r="1.8" fill="currentColor" />
           </svg>
         </span>
       )}

@@ -37,20 +37,27 @@ function asStatus(s: string): Status {
 // kv
 // ---------------------------------------------------------------------------
 
-export async function getKv<T>(db: D1Database, key: string): Promise<T | null> {
-  const row = await db.prepare("SELECT v FROM kv WHERE k = ?").bind(key).first<{ v: string }>();
-  if (!row) return null;
+export async function getKv<T>(db: D1Database, workspaceId: string, key: string): Promise<T | null> {
+  const scopedKey = `${workspaceId}:${key}`;
+  const row = await db.prepare("SELECT v FROM kv WHERE k = ?").bind(scopedKey).first<{ v: string }>();
+  // Preserve read access to pre-workspace legacy blobs during migration. New
+  // writes always use the scoped key above.
+  const legacyRow = row || (workspaceId === "legacy"
+    ? await db.prepare("SELECT v FROM kv WHERE k = ?").bind(key).first<{ v: string }>()
+    : null);
+  if (!legacyRow) return null;
   try {
-    return JSON.parse(row.v) as T;
+    return JSON.parse(legacyRow.v) as T;
   } catch {
     return null;
   }
 }
 
-export async function setKv(db: D1Database, key: string, value: unknown): Promise<void> {
+export async function setKv(db: D1Database, workspaceId: string, key: string, value: unknown): Promise<void> {
+  const scopedKey = `${workspaceId}:${key}`;
   await db
     .prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
-    .bind(key, JSON.stringify(value))
+    .bind(scopedKey, JSON.stringify(value))
     .run();
 }
 
@@ -58,22 +65,22 @@ export async function setKv(db: D1Database, key: string, value: unknown): Promis
 // points
 // ---------------------------------------------------------------------------
 
-export async function appendPoint(db: D1Database, siteId: string, point: PointInput): Promise<void> {
+export async function appendPoint(db: D1Database, workspaceId: string, deploymentId: string | undefined, siteId: string, point: PointInput): Promise<void> {
   await db
-    .prepare("INSERT INTO points (site_id, t, s, ms, c, e) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(siteId, point.t, point.s, point.ms, point.c ?? null, point.e ?? null)
+    .prepare("INSERT INTO points (workspace_id, deployment_id, site_id, t, s, ms, c, e) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(workspaceId, deploymentId ?? null, siteId, point.t, point.s, point.ms, point.c ?? null, point.e ?? null)
     .run();
 }
 
 /** Drop raw points older than `beforeMs` (90-day retention). */
-export async function prunePoints(db: D1Database, beforeMs: number): Promise<void> {
-  await db.prepare("DELETE FROM points WHERE t < ?").bind(beforeMs).run();
+export async function prunePoints(db: D1Database, workspaceId: string, beforeMs: number): Promise<void> {
+  await db.prepare("DELETE FROM points WHERE workspace_id = ? AND t < ?").bind(workspaceId, beforeMs).run();
 }
 
-async function rowsSince(db: D1Database, siteId: string, sinceMs: number): Promise<PointRow[]> {
+async function rowsSince(db: D1Database, workspaceId: string, siteId: string, sinceMs: number): Promise<PointRow[]> {
   const res = await db
-    .prepare("SELECT t, s, ms, c, e FROM points WHERE site_id = ? AND t >= ? ORDER BY t ASC")
-    .bind(siteId, sinceMs)
+    .prepare("SELECT t, s, ms, c, e FROM points WHERE workspace_id = ? AND site_id = ? AND t >= ? ORDER BY t ASC")
+    .bind(workspaceId, siteId, sinceMs)
     .all<PointRow>();
   return res.results ?? [];
 }
@@ -81,10 +88,11 @@ async function rowsSince(db: D1Database, siteId: string, sinceMs: number): Promi
 /** Uptime ratio (STATUS_WEIGHT mean) + avg response over a window. */
 export async function windowStats(
   db: D1Database,
+  workspaceId: string,
   siteId: string,
   sinceMs: number,
 ): Promise<{ uptime: number; avgMs: number | null }> {
-  const rows = await rowsSince(db, siteId, sinceMs);
+  const rows = await rowsSince(db, workspaceId, siteId, sinceMs);
   if (rows.length === 0) {
     // No data → treat as healthy so a brand-new site isn't shown as 0%.
     return { uptime: 1, avgMs: null };
@@ -106,10 +114,10 @@ export async function windowStats(
 }
 
 /** Latest `n` statuses (newest last) for the sparkline. */
-export async function recentSpark(db: D1Database, siteId: string, n = 45): Promise<Status[]> {
+export async function recentSpark(db: D1Database, workspaceId: string, siteId: string, n = 45): Promise<Status[]> {
   const res = await db
-    .prepare("SELECT s FROM points WHERE site_id = ? ORDER BY t DESC LIMIT ?")
-    .bind(siteId, n)
+    .prepare("SELECT s FROM points WHERE workspace_id = ? AND site_id = ? ORDER BY t DESC LIMIT ?")
+    .bind(workspaceId, siteId, n)
     .all<{ s: string }>();
   const rows = res.results ?? [];
   // Fetched newest-first; reverse to newest-last for the bar.
@@ -119,10 +127,11 @@ export async function recentSpark(db: D1Database, siteId: string, n = 45): Promi
 /** HistoryPoint[] for a site since `sinceMs` (oldest → newest). */
 export async function pointsSince(
   db: D1Database,
+  workspaceId: string,
   siteId: string,
   sinceMs: number,
 ): Promise<HistoryPoint[]> {
-  const rows = await rowsSince(db, siteId, sinceMs);
+  const rows = await rowsSince(db, workspaceId, siteId, sinceMs);
   return rows.map((r) => {
     const p: HistoryPoint = { t: new Date(r.t).toISOString(), s: asStatus(r.s), ms: r.ms };
     if (r.c !== null) p.c = r.c;
@@ -132,9 +141,9 @@ export async function pointsSince(
 }
 
 /** Daily rollups aggregated by UTC day over the last `days` days (oldest→newest). */
-export async function dailyRollups(db: D1Database, siteId: string, days = 90): Promise<DailyRollup[]> {
+export async function dailyRollups(db: D1Database, workspaceId: string, siteId: string, days = 90): Promise<DailyRollup[]> {
   const sinceMs = Date.now() - days * MS_PER_DAY;
-  const rows = await rowsSince(db, siteId, sinceMs);
+  const rows = await rowsSince(db, workspaceId, siteId, sinceMs);
   const byDay = new Map<string, DailyRollup>();
   // Track response-time sums separately so avgMs is exact.
   const msAgg = new Map<string, { sum: number; count: number }>();

@@ -23,11 +23,19 @@ import { parse as parseYaml } from "yaml";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WORKER_DIR = resolve(__dirname, "..");
 const ROOT = resolve(WORKER_DIR, "..", "..");
-// Prefer the user's real config; fall back to the shipped example so a fresh
-// clone builds/dev-runs before `npm run setup` writes blip.config.yaml.
-const REAL_CONFIG = resolve(ROOT, "blip.config.yaml");
+// Prefer the CyberSMA Pulse config; retain the upstream filename as a
+// compatibility fallback for an existing Blip installation.
+const REAL_CONFIG = resolve(ROOT, "pulse.config.yaml");
+const LEGACY_CONFIG = resolve(ROOT, "blip.config.yaml");
+const PULSE_EXAMPLE_CONFIG = resolve(ROOT, "config", "pulse.config.example.yaml");
 const EXAMPLE_CONFIG = resolve(ROOT, "config", "blip.config.example.yaml");
-const CONFIG_PATH = existsSync(REAL_CONFIG) ? REAL_CONFIG : EXAMPLE_CONFIG;
+const CONFIG_PATH = existsSync(REAL_CONFIG)
+  ? REAL_CONFIG
+  : existsSync(LEGACY_CONFIG)
+    ? LEGACY_CONFIG
+    : existsSync(PULSE_EXAMPLE_CONFIG)
+      ? PULSE_EXAMPLE_CONFIG
+      : EXAMPLE_CONFIG;
 const OUT_PATH = join(WORKER_DIR, "src", "config.generated.ts");
 
 // --- inlined copy of shared/constants.ts DEFAULTS ---------------------------
@@ -38,7 +46,7 @@ const DEFAULTS = {
   maxHistoryPoints: 2_016, // ~7 days at 5-minute interval
   sslWarnDays: 30,
   domainWarnDays: [30, 15, 7],
-  userAgent: "Blip/0.1 (+https://github.com/warlock277/blip)",
+    userAgent: "CyberSMA-Pulse/0.1 (+https://cybersma.site)",
 };
 
 // --- inlined copy of shared/constants.ts slugify (must match exactly) -------
@@ -80,7 +88,7 @@ function stripUndefined(obj) {
 function main() {
   if (CONFIG_PATH === EXAMPLE_CONFIG) {
     // eslint-disable-next-line no-console
-    console.log("gen-config: no blip.config.yaml found — using config/blip.config.example.yaml. Run `npm run setup` to create your own.");
+    console.log("gen-config: no pulse.config.yaml found — using the example config. Create pulse.config.yaml for deployment.");
   }
   const raw = readFileSync(CONFIG_PATH, "utf8");
   const parsed = parseYaml(raw) ?? {};

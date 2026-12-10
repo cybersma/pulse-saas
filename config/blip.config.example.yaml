@@ -1,5 +1,5 @@
 # ============================================================================
-#  Blip — FULL configuration reference
+#  CyberSMA Pulse — FULL configuration reference
 #  ----------------------------------------------------------------------------
 #  This file demonstrates EVERY supported feature: all check types, all channel
 #  types, all assertion kinds, groups, and branding. Copy the bits you need into
@@ -21,9 +21,9 @@ version: 1
 #  brand — appearance of the dashboard + public status page
 # ════════════════════════════════════════════════════════════════════════════
 brand:
-  name: Blip                                   # shown in the header
+  name: CyberSMA Pulse                         # shown in the header
   tagline: Real-time status for everything we run.
-  primaryColor: "#22c55e"                       # hex accent colour
+  primaryColor: "#1a73e8"                       # CyberSMA blue
   logoUrl: https://example.com/logo.svg         # optional; header logo
   faviconUrl: https://example.com/favicon.ico   # optional
   website: https://example.com                  # optional "back to site" link

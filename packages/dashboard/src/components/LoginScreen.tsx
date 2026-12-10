@@ -1,43 +1,18 @@
-import { useState, type FormEvent } from "react";
-import { Loader2, LogIn } from "lucide-react";
+import { LogIn } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { useAuth } from "@/lib/auth";
 
 interface LoginScreenProps {
-  /** Brand name for the card heading. Defaults to "Blip". */
+  /** Brand name for the card heading. Defaults to CyberSMA Pulse. */
   brandName?: string;
-  /** Optional callback after a successful login (e.g. to dismiss an overlay). */
-  onSuccess?: () => void;
 }
 
-/** Branded, centered password-login card. Renders when auth is required. */
-export function LoginScreen({ brandName = "Blip", onSuccess }: LoginScreenProps) {
-  const { login } = useAuth();
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (submitting || !password) return;
-    setSubmitting(true);
-    setError(null);
-    const result = await login(password);
-    setSubmitting(false);
-    if (result.ok) {
-      setPassword("");
-      onSuccess?.();
-      return;
-    }
-    setError(
-      result.wrongPassword
-        ? "Incorrect password. Please try again."
-        : "Unable to sign in. Please try again.",
-    );
+/** CyberSMA workspace SSO entry point. Pulse has no second local login flow. */
+export function LoginScreen({ brandName = "CyberSMA Pulse" }: LoginScreenProps) {
+  function startSso() {
+    window.location.assign("/__pulse_access");
   }
 
   return (
@@ -48,50 +23,20 @@ export function LoginScreen({ brandName = "Blip", onSuccess }: LoginScreenProps)
       <Card className="w-full max-w-sm">
         <CardHeader className="items-center text-center">
           <Logo name={brandName} className="mb-2" />
-          <CardTitle className="text-lg">Sign in</CardTitle>
-          <CardDescription>Enter your password to access the dashboard.</CardDescription>
+          <CardTitle className="text-lg">Đăng nhập</CardTitle>
+          <CardDescription>Đăng nhập bằng tài khoản CyberSMA trong workspace.</CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={onSubmit} className="space-y-3" noValidate>
-            <div className="space-y-1.5">
-              <label htmlFor="password" className="text-sm font-medium">
-                Password
-              </label>
-              <Input
-                id="password"
-                type="password"
-                autoFocus
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  if (error) setError(null);
-                }}
-                disabled={submitting}
-                aria-invalid={error != null}
-                aria-describedby={error ? "password-error" : undefined}
-                placeholder="••••••••"
-              />
-            </div>
-            {error && (
-              <p id="password-error" role="alert" className="text-sm text-destructive">
-                {error}
-              </p>
-            )}
-            <Button type="submit" className="w-full" disabled={submitting || !password}>
-              {submitting ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <LogIn className="size-4" />
-              )}
-              Sign in
-            </Button>
-          </form>
+          <Button type="button" className="w-full" onClick={startSso}>
+            <LogIn className="size-4" />
+            Đăng nhập bằng CyberSMA
+          </Button>
+          <p className="mt-3 text-center text-xs text-muted-foreground">
+            Quyền truy cập được kiểm tra theo workspace và license Pulse.
+          </p>
         </CardContent>
       </Card>
-      <p className="mt-6 text-xs text-muted-foreground">
-        Access is configured in <code className="text-foreground">blip.config.yaml</code>.
-      </p>
+      <p className="mt-6 text-xs text-muted-foreground">CyberSMA Pulse · Website Monitoring</p>
     </div>
   );
 }

@@ -1,0 +1,12 @@
+CyberSMA Pulse is a CyberSMA customization of the Blip project.
+
+The upstream Blip source was obtained from:
+https://github.com/warlock277/blip
+
+The upstream project and this derivative are distributed under the MIT License.
+The upstream copyright and license notice are retained in LICENSE. CyberSMA
+modifications are identified in the project history and this notice.
+
+Branding, product names, logos, domains, configuration, SSO integration and
+workspace/runtime changes in this repository are CyberSMA-specific and are not
+part of the upstream Blip project.

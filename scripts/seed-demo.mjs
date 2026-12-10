@@ -27,7 +27,7 @@ import { dirname, join } from "node:path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
-const CONFIG_PATH = join(ROOT, "blip.config.yaml");
+const CONFIG_PATH = join(ROOT, "pulse.config.yaml");
 const DATA_DIR = join(ROOT, "data");
 const HISTORY_DIR = join(DATA_DIR, "history");
 

@@ -1,11 +1,10 @@
 -- ============================================================================
 --  Blip Worker — D1 (SQLite) schema
 --
---  Two tables:
---    points : raw history, one row per check per site (t = epoch ms).
---    kv     : JSON key/value docs — engine `state`, `incidents`, and the
---             precomputed blobs the dashboard fetches (blob:summary,
---             blob:history:<id>, blob:incidents).
+--  Runtime tables:
+--    points : workspace-scoped raw history, one row per check per monitor.
+--    kv     : workspace-prefixed JSON documents for state/incidents/blobs.
+--    pulse_monitor_configs : workspace-owned monitor definitions.
 --
 --  Apply with:  npm run db:schema
 --  (remote:     wrangler d1 execute blip-db --remote --file=schema.sql)
@@ -19,6 +18,8 @@
 --   c       : HTTP status code (NULL when not applicable)
 --   e       : error message (NULL when status = 'up')
 CREATE TABLE IF NOT EXISTS points (
+  workspace_id TEXT    NOT NULL DEFAULT 'legacy',
+  deployment_id TEXT,
   site_id TEXT    NOT NULL,
   t       INTEGER NOT NULL,
   s       TEXT    NOT NULL,
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS points (
 );
 
 -- Range/window queries are always (site_id, time-ordered).
-CREATE INDEX IF NOT EXISTS idx_points_site_t ON points (site_id, t);
+CREATE INDEX IF NOT EXISTS idx_points_workspace_site_t ON points (workspace_id, site_id, t);
 
 -- JSON document store.
 --   k : 'state' | 'incidents' | 'blob:summary' | 'blob:incidents'
@@ -38,3 +39,18 @@ CREATE TABLE IF NOT EXISTS kv (
   k TEXT PRIMARY KEY,
   v TEXT NOT NULL
 );
+
+-- Runtime monitor definitions. The Portal owns deployment/license records;
+-- Pulse owns this workspace-scoped monitor configuration.
+CREATE TABLE IF NOT EXISTS pulse_monitor_configs (
+  workspace_id TEXT NOT NULL,
+  deployment_id TEXT NOT NULL,
+  monitor_id TEXT NOT NULL,
+  config_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, monitor_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pulse_monitor_deployment
+  ON pulse_monitor_configs (workspace_id, deployment_id, enabled);
