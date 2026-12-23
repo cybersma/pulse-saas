@@ -14,6 +14,14 @@ export interface Env {
   PULSE_CONFIG_ENCRYPTION_KEY?: string;
   /** Optional monitor quota per workspace (defaults to 10 when unset). */
   PULSE_MAX_MONITORS?: string;
+  /** Cap raw history points kept per monitor (defaults to 288 = 24h @ 5 min for Free Plan). */
+  PULSE_MAX_HISTORY_POINTS?: string;
+  /** Soft cap on external fetch subrequests per scheduled run (defaults to 40 for Free Plan 50-subrequest limit). */
+  PULSE_SUBREQUEST_BUDGET?: string;
+  /** Optional cap on per-check retries to conserve subrequests on Free Plan (defaults to 1). */
+  PULSE_MAX_RETRIES?: string;
+  /** Opt-in: set "true" to also append audit rows to the `points` table (disabled by default to cut D1 writes by 75%). */
+  PULSE_WRITE_RAW_POINTS?: string;
   /** CyberSMA Platform SSO start/verify contract. */
   PLATFORM_SSO_START_URL?: string;
   PLATFORM_SSO_VERIFY_URL?: string;

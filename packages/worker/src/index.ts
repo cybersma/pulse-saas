@@ -1,17 +1,16 @@
 /**
  * CyberSMA Pulse Worker entry point.
  *
- *   queue(): consumes monitor-check jobs — probes each site, appends raw points to
- *     D1, refreshes the slow SSL/domain probes infrequently, reconciles
- *     incidents, and precomputes the dashboard blobs (summary/history/incidents)
- *     into the kv table.
+ *   queue(): consumes monitor-check jobs — probes each workspace's monitors
+ *     concurrently, updates unified per-monitor KV blobs (`monitor:<id>`) and
+ *     `blob:summary` in batched D1 calls optimized for Cloudflare Free Plan.
  *
- *   fetch(): serves /api/* config & health endpoints, /data/*.json from the
- *     precomputed blobs, /auth/* sessions, and everything else from the static
- *     dashboard assets (SPA fallback handled by assets config).
+ *   fetch(): serves /api/* config, health & sharded internal runner endpoints,
+ *     /data/*.json from precomputed blobs, /auth/* sessions, and static
+ *     dashboard assets.
  */
 
-import type { Incident, Summary } from "@blip/shared";
+import type { Incident, SiteHistory, Summary } from "@blip/shared";
 import { handleConfigApi } from "./api.js";
 import {
   clearCookie,
@@ -30,21 +29,16 @@ import {
 } from "./auth.js";
 import { CONFIG } from "./config.js";
 import type { Env } from "./env.js";
-import { runChecksForWorkspace } from "./probe-runner.js";
 import {
-  configEncryptionKey,
+  monitorBlobKey,
+  runChecksBatch,
+  type MonitorDataBlob,
+} from "./probe-runner.js";
+import {
   getWorkspaceSettings,
-  loadWorkspaceRuntimes,
+  listActiveWorkspaceIds,
 } from "./runtime-config.js";
 import { getKv } from "./store.js";
-
-async function runChecks(env: Env, now: number): Promise<void> {
-  const allowLegacyConfig = String(env.PULSE_ALLOW_LEGACY_CONFIG || "").toLowerCase() === "true";
-  const runtimes = await loadWorkspaceRuntimes(env.DB, allowLegacyConfig, configEncryptionKey(env));
-  for (const runtime of runtimes) {
-    await runChecksForWorkspace(env, runtime, now);
-  }
-}
 
 // ---------------------------------------------------------------------------
 // fetch (/api + /data API + static assets)
@@ -70,6 +64,11 @@ function healthResponse(): Response {
     timestamp: new Date().toISOString(),
     db: "D1 connected",
   });
+}
+
+function isPortalServiceAuthorized(request: Request, env: Env): boolean {
+  const expected = env.PORTAL_SERVICE_TOKEN || env.PLATFORM_SSO_SERVICE_TOKEN;
+  return Boolean(expected && request.headers.get("x-portal-service-token") === expected);
 }
 
 async function resolveWorkspaceAccess(env: Env, workspaceId: string) {
@@ -119,8 +118,11 @@ async function serveData(
     if (summary && !historyAllowed(id, summary, scope)) {
       return jsonResponse({ error: "forbidden" }, 403);
     }
-    const raw = await getKv<unknown>(db, workspaceId, `blob:history:${id}`);
-    if (raw) return jsonResponse(raw);
+    // Prefer unified single-row monitor blob; fall back to legacy `blob:history:<id>`.
+    const unified = await getKv<MonitorDataBlob>(db, workspaceId, monitorBlobKey(id));
+    if (unified?.history) return jsonResponse(unified.history);
+    const legacy = await getKv<SiteHistory>(db, workspaceId, `blob:history:${id}`);
+    if (legacy) return jsonResponse(legacy);
     return jsonResponse({ id, points: [], daily: [] });
   }
 
@@ -133,7 +135,12 @@ async function serveData(
 
 export default {
   async queue(
-    batch: MessageBatch<{ type?: string; scheduledAt?: string; source?: string }>,
+    batch: MessageBatch<{
+      type?: string;
+      workspaceId?: string;
+      scheduledAt?: string;
+      source?: string;
+    }>,
     env: Env,
   ): Promise<void> {
     for (const message of batch.messages) {
@@ -142,7 +149,7 @@ export default {
         continue;
       }
       try {
-        await runChecks(env, Date.now());
+        await runChecksBatch(env, Date.now(), message.body?.workspaceId);
         message.ack();
       } catch (err) {
         console.error("pulse monitor-check failed:", (err as Error).message);
@@ -220,11 +227,37 @@ export default {
     // --- health & platform integration ---
     if (path === "/api/health") return healthResponse();
     if (path === "/api/integrations/portal/health") {
-      const expected = env.PORTAL_SERVICE_TOKEN || env.PLATFORM_SSO_SERVICE_TOKEN;
-      if (!expected || request.headers.get("x-portal-service-token") !== expected) {
+      if (!isPortalServiceAuthorized(request, env)) {
         return jsonResponse({ error: "Portal service is not authenticated" }, 401);
       }
       return healthResponse();
+    }
+
+    // --- internal sharded scheduler endpoints (for Free Plan per-workspace triggers) ---
+    if (path === "/api/internal/workspaces") {
+      if (!isPortalServiceAuthorized(request, env)) {
+        return jsonResponse({ error: "Service token required" }, 401);
+      }
+      if (request.method !== "GET") return jsonResponse({ error: "Method not allowed" }, 405);
+      const workspaces = await listActiveWorkspaceIds(env.DB);
+      return jsonResponse({ workspaces });
+    }
+    if (path === "/api/internal/run-checks") {
+      if (!isPortalServiceAuthorized(request, env)) {
+        return jsonResponse({ error: "Service token required" }, 401);
+      }
+      if (request.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
+      let workspaceId = url.searchParams.get("workspaceId")?.trim() || undefined;
+      if (!workspaceId) {
+        try {
+          const body = (await request.json()) as { workspaceId?: string };
+          workspaceId = body.workspaceId?.trim() || undefined;
+        } catch {
+          // empty body is fine
+        }
+      }
+      const result = await runChecksBatch(env, Date.now(), workspaceId);
+      return jsonResponse({ ok: true, ...result });
     }
 
     // --- runtime configuration APIs (monitors, settings, channels) ---

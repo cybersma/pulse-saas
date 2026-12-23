@@ -66,6 +66,69 @@ export async function deleteKv(db: D1Database, workspaceId: string, key: string)
   await db.prepare("DELETE FROM kv WHERE k = ?").bind(scopedKey).run();
 }
 
+/**
+ * Fetch multiple workspace-scoped KV documents in ONE D1 query using `IN (...)`.
+ * Critical for staying within Cloudflare D1 Free Plan's 50 queries/invocation cap.
+ */
+export async function getKvBatch(
+  db: D1Database,
+  workspaceId: string,
+  keys: string[],
+): Promise<Map<string, unknown>> {
+  const result = new Map<string, unknown>();
+  if (keys.length === 0) return result;
+
+  const uniqueKeys = [...new Set(keys)];
+  const prefix = `${workspaceId}:`;
+  const scopedKeys = uniqueKeys.map((k) => `${prefix}${k}`);
+  const placeholders = scopedKeys.map(() => "?").join(", ");
+  const res = await db
+    .prepare(`SELECT k, v FROM kv WHERE k IN (${placeholders})`)
+    .bind(...scopedKeys)
+    .all<{ k: string; v: string }>();
+
+  for (const row of res.results ?? []) {
+    const shortKey = row.k.startsWith(prefix) ? row.k.slice(prefix.length) : row.k;
+    try {
+      result.set(shortKey, JSON.parse(row.v));
+    } catch {
+      // ignore corrupted document
+    }
+  }
+  return result;
+}
+
+/**
+ * Upsert multiple workspace-scoped KV documents in ONE `db.batch()` call
+ * (counts as 1 D1 query against Cloudflare Workers invocation limits).
+ */
+export async function setKvBatch(
+  db: D1Database,
+  workspaceId: string,
+  entries: ReadonlyArray<readonly [string, unknown]>,
+): Promise<void> {
+  if (entries.length === 0) return;
+  const stmts = entries.map(([key, value]) =>
+    db
+      .prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+      .bind(`${workspaceId}:${key}`, JSON.stringify(value)),
+  );
+  await db.batch(stmts);
+}
+
+/** Delete multiple workspace-scoped KV keys in ONE `db.batch()` call. */
+export async function deleteKvBatch(
+  db: D1Database,
+  workspaceId: string,
+  keys: string[],
+): Promise<void> {
+  if (keys.length === 0) return;
+  const stmts = keys.map((key) =>
+    db.prepare("DELETE FROM kv WHERE k = ?").bind(`${workspaceId}:${key}`),
+  );
+  await db.batch(stmts);
+}
+
 // ---------------------------------------------------------------------------
 // points
 // ---------------------------------------------------------------------------

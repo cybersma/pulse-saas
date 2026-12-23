@@ -23,6 +23,7 @@ function createMockD1() {
   function makeStatement(sql: string, bindings: unknown[] = []) {
     const q = sql.replace(/\s+/g, " ").trim();
     const stmt = {
+      __isSelect: q.startsWith("SELECT"),
       bind(...args: unknown[]) {
         return makeStatement(sql, args);
       },
@@ -54,6 +55,19 @@ function createMockD1() {
         if (q.startsWith("SELECT v FROM kv WHERE k = ?")) {
           const v = kv.get(String(bindings[0]));
           return { results: (v !== undefined ? [{ v }] : []) as T[] };
+        }
+        if (q.startsWith("SELECT k, v FROM kv WHERE k IN")) {
+          const out: Array<{ k: string; v: string }> = [];
+          for (const key of bindings) {
+            const k = String(key);
+            const v = kv.get(k);
+            if (v !== undefined) out.push({ k, v });
+          }
+          return { results: out as T[] };
+        }
+        if (q.startsWith("SELECT DISTINCT workspace_id FROM pulse_monitor_configs")) {
+          const ids = [...new Set([...monitors.values()].filter((r) => r.enabled === 1).map((r) => String(r.workspace_id)))].sort();
+          return { results: ids.map((workspace_id) => ({ workspace_id })) as T[] };
         }
         return { results: [] };
       },
@@ -136,7 +150,9 @@ function createMockD1() {
   return {
     db: {
       prepare: (sql: string) => makeStatement(sql),
-      batch: async (stmts: { run: () => Promise<unknown> }[]) => Promise.all(stmts.map((s) => s.run())),
+      batch: async (
+        stmts: Array<{ __isSelect?: boolean; all: () => Promise<unknown>; run: () => Promise<unknown> }>,
+      ) => Promise.all(stmts.map((s) => (s.__isSelect ? s.all() : s.run()))),
     } as unknown as D1Database,
     kv,
     monitors,

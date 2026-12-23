@@ -550,13 +550,64 @@ export async function deleteWorkspaceChannel(
 // Workspace Runtime Loader (scheduler + immediate sync)
 // ---------------------------------------------------------------------------
 
+export async function listActiveWorkspaceIds(db: D1Database): Promise<string[]> {
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT workspace_id
+       FROM pulse_monitor_configs
+       WHERE enabled = 1
+       ORDER BY workspace_id`,
+    )
+    .all<{ workspace_id: string }>();
+  return (rows.results ?? []).map((r) => r.workspace_id);
+}
+
+/**
+ * Load all config for ONE workspace using a single `db.batch()` call
+ * (= 1 D1 query against Cloudflare Workers Free Plan's 50-query limit).
+ */
 export async function loadWorkspaceRuntime(
   db: D1Database,
   workspaceId: string,
   encryptionKey: string,
 ): Promise<WorkspaceRuntime> {
-  const [monitorRows, settings, channels] = await Promise.all([
-    db
+  let monitorRows: MonitorRow[] = [];
+  let settingsRow: WorkspaceSettingsRow | null = null;
+  let channelRows: ChannelRow[] = [];
+
+  try {
+    const [mRes, sRes, cRes] = await db.batch([
+      db
+        .prepare(
+          `SELECT workspace_id, deployment_id, monitor_id, config_json, enabled
+           FROM pulse_monitor_configs
+           WHERE workspace_id = ? AND enabled = 1
+           ORDER BY created_at ASC, monitor_id ASC`,
+        )
+        .bind(workspaceId),
+      db
+        .prepare(
+          `SELECT workspace_id, brand_json, defaults_json, groups_json, access_json, updated_at
+           FROM pulse_workspace_settings
+           WHERE workspace_id = ?
+           LIMIT 1`,
+        )
+        .bind(workspaceId),
+      db
+        .prepare(
+          `SELECT workspace_id, channel_id, type, name, config_json, secrets_enc, enabled, created_at, updated_at
+           FROM pulse_notification_channels
+           WHERE workspace_id = ? AND enabled = 1
+           ORDER BY created_at ASC, channel_id ASC`,
+        )
+        .bind(workspaceId),
+    ]);
+    monitorRows = ((mRes?.results ?? []) as MonitorRow[]);
+    settingsRow = ((sRes?.results ?? [])[0] as WorkspaceSettingsRow | undefined) ?? null;
+    channelRows = ((cRes?.results ?? []) as ChannelRow[]);
+  } catch {
+    // Graceful fallback when settings/channels tables have not been migrated yet.
+    const mRes = await db
       .prepare(
         `SELECT workspace_id, deployment_id, monitor_id, config_json, enabled
          FROM pulse_monitor_configs
@@ -564,23 +615,45 @@ export async function loadWorkspaceRuntime(
          ORDER BY created_at ASC, monitor_id ASC`,
       )
       .bind(workspaceId)
-      .all<MonitorRow>(),
-    getWorkspaceSettings(db, workspaceId),
-    listWorkspaceChannels(db, workspaceId, encryptionKey),
-  ]);
+      .all<MonitorRow>();
+    monitorRows = mRes.results ?? [];
+  }
+
+  const fallback = defaultWorkspaceSettings();
+  const settings: WorkspaceSettings = settingsRow
+    ? {
+        brand: { ...fallback.brand, ...safeParse<BrandConfig>(settingsRow.brand_json, {}) },
+        defaults: { ...fallback.defaults, ...safeParse<EngineDefaults>(settingsRow.defaults_json, {}) },
+        groups: safeParse<GroupConfig[]>(settingsRow.groups_json, fallback.groups),
+        access: {
+          ...fallback.access,
+          ...safeParse<Partial<WorkspaceAccessSettings>>(settingsRow.access_json, {}),
+        },
+        updatedAt: settingsRow.updated_at,
+      }
+    : fallback;
+
+  const resolvedChannels: ChannelConfig[] = [];
+  for (const row of channelRows) {
+    const type = row.type as ChannelType;
+    const meta = safeParse<StoredChannelConfig>(row.config_json, {});
+    const secrets = (await decryptJson<ChannelSecretInput>(row.secrets_enc, encryptionKey)) ?? {};
+    const channel = toResolvedChannel(row.channel_id, type, meta, secrets);
+    if (channel) resolvedChannels.push(channel);
+  }
 
   const defaults = mergeDefaults(settings.defaults);
   const sites: ResolvedSite[] = [];
   let deploymentId: string | undefined;
 
-  for (const row of monitorRows.results ?? []) {
+  for (const row of monitorRows) {
     const parsed = safeParse<SiteConfig | null>(row.config_json, null);
     if (!parsed) continue;
     if (!deploymentId && row.deployment_id) deploymentId = row.deployment_id;
     sites.push(normalizeSite(parsed, row.monitor_id, defaults));
   }
 
-  const effectiveChannels = channels.resolved.length > 0 ? channels.resolved : CONFIG.channels;
+  const effectiveChannels = resolvedChannels.length > 0 ? resolvedChannels : CONFIG.channels;
 
   return {
     workspaceId,
@@ -610,16 +683,7 @@ export async function loadWorkspaceRuntimes(
   allowLegacyConfig = false,
   encryptionKey = "pulse-local-dev-key",
 ): Promise<WorkspaceRuntime[]> {
-  const rows = await db
-    .prepare(
-      `SELECT DISTINCT workspace_id
-       FROM pulse_monitor_configs
-       WHERE enabled = 1
-       ORDER BY workspace_id`,
-    )
-    .all<{ workspace_id: string }>();
-
-  const workspaceIds = (rows.results ?? []).map((r) => r.workspace_id);
+  const workspaceIds = await listActiveWorkspaceIds(db);
   if (workspaceIds.length === 0 && allowLegacyConfig) {
     return [{ workspaceId: "legacy", config: CONFIG }];
   }

@@ -2,6 +2,7 @@ import type { DailyRollup, HistoryPoint, Status } from "@blip/shared";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
+const HOURLY_RETENTION_MS = 7 * DAY_MS;
 const RETENTION_MS = 90 * DAY_MS;
 
 export interface RollupBucket {
@@ -35,6 +36,10 @@ function bucketStart(timestamp: number): number {
   return Math.floor(timestamp / HOUR_MS) * HOUR_MS;
 }
 
+function dayStart(timestamp: number): number {
+  return Math.floor(timestamp / DAY_MS) * DAY_MS;
+}
+
 function addStatus(bucket: RollupBucket, status: Status, responseTime: number | null): void {
   bucket[status] += 1;
   if (responseTime !== null && Number.isFinite(responseTime)) {
@@ -43,27 +48,58 @@ function addStatus(bucket: RollupBucket, status: Status, responseTime: number | 
   }
 }
 
+/**
+ * Apply one check point to the incremental rollup.
+ *
+ * Keeps hourly buckets for the most recent 7 days (exact 24h & 7d windows) and
+ * compacts buckets older than 7 days into 1 daily bucket per UTC day up to 90
+ * days. This shrinks the serialized JSON ~9x (~20 KB vs ~185 KB) to stay well
+ * within Cloudflare Workers Free Plan's 10 ms CPU budget.
+ */
 export function applyCheck(
   previous: MonitorRollup | null | undefined,
   status: Status,
   responseTime: number | null,
   timestamp: number,
 ): MonitorRollup {
-  const next: MonitorRollup = {
-    version: 1,
-    buckets: { ...(previous?.buckets || {}) },
-  };
+  const nextBuckets: Record<string, RollupBucket> = {};
+  const cutoff = timestamp - RETENTION_MS;
+  const hourlyCutoff = timestamp - HOURLY_RETENTION_MS;
+
+  for (const value of Object.values(previous?.buckets || {})) {
+    if (value.start < cutoff) continue;
+    if (value.start < hourlyCutoff) {
+      const ds = dayStart(value.start);
+      const dk = String(ds);
+      const target = nextBuckets[dk] || { start: ds, up: 0, down: 0, degraded: 0, msSum: 0, msCount: 0 };
+      target.up += value.up;
+      target.down += value.down;
+      target.degraded += value.degraded;
+      target.msSum += value.msSum;
+      target.msCount += value.msCount;
+      nextBuckets[dk] = target;
+    } else {
+      const hk = String(value.start);
+      const existing = nextBuckets[hk];
+      if (existing) {
+        existing.up += value.up;
+        existing.down += value.down;
+        existing.degraded += value.degraded;
+        existing.msSum += value.msSum;
+        existing.msCount += value.msCount;
+      } else {
+        nextBuckets[hk] = { ...value };
+      }
+    }
+  }
+
   const start = bucketStart(timestamp);
   const key = String(start);
-  const bucket = next.buckets[key] || { start, up: 0, down: 0, degraded: 0, msSum: 0, msCount: 0 };
+  const bucket = nextBuckets[key] || { start, up: 0, down: 0, degraded: 0, msSum: 0, msCount: 0 };
   addStatus(bucket, status, responseTime);
-  next.buckets[key] = bucket;
+  nextBuckets[key] = bucket;
 
-  const cutoff = timestamp - RETENTION_MS;
-  for (const [bucketKey, value] of Object.entries(next.buckets)) {
-    if (value.start < cutoff) delete next.buckets[bucketKey];
-  }
-  return next;
+  return { version: 1, buckets: nextBuckets };
 }
 
 function aggregate(rollup: MonitorRollup, since: number, until: number) {

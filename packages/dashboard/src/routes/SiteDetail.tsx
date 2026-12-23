@@ -14,7 +14,7 @@ import {
   Trash2,
   Loader2,
 } from "lucide-react";
-import type { HistoryPoint, MonitorRecord, SiteSummary } from "@blip/shared";
+import type { DailyRollup, HistoryPoint, MonitorRecord, SiteSummary } from "@blip/shared";
 import { useSummary, useHistory } from "@/lib/data";
 import {
   checkMonitorNow,
@@ -113,9 +113,28 @@ function ExpiryCard({
   );
 }
 
-/** Slice the raw history points into an approximate trailing window. */
-function pointsInWindow(points: HistoryPoint[], window: Window): HistoryPoint[] {
+/** Build response-time chart series for 24h (raw points) or 7d/30d (daily rollups). */
+function pointsInWindow(
+  points: HistoryPoint[],
+  daily: DailyRollup[],
+  window: Window,
+): HistoryPoint[] {
   const now = Date.now();
+  if (window !== "24h" && daily.length > 1) {
+    const days = window === "7d" ? 7 : 30;
+    const cutoff = now - days * 86400e3;
+    const dailyPoints: HistoryPoint[] = daily
+      .filter((d) => {
+        const t = Date.parse(`${d.d}T00:00:00Z`);
+        return Number.isFinite(t) && t >= cutoff;
+      })
+      .map((d) => ({
+        t: `${d.d}T00:00:00Z`,
+        s: d.down > 0 ? "down" : d.degraded > 0 ? "degraded" : "up",
+        ms: d.avgMs,
+      }));
+    if (dailyPoints.length > 0) return dailyPoints;
+  }
   const spanMs =
     window === "24h" ? 24 * 3600e3 : window === "7d" ? 7 * 86400e3 : 30 * 86400e3;
   const cutoff = now - spanMs;
@@ -123,7 +142,6 @@ function pointsInWindow(points: HistoryPoint[], window: Window): HistoryPoint[] 
     const t = new Date(p.t).getTime();
     return Number.isFinite(t) && t >= cutoff;
   });
-  // If raw points don't reach back far enough (7d/30d), fall back to all points.
   return filtered.length > 1 ? filtered : points;
 }
 
@@ -195,7 +213,7 @@ export default function SiteDetail() {
   }
 
   const ds = siteDisplayStatus(site);
-  const windowedPoints = history ? pointsInWindow(history.points, window) : [];
+  const windowedPoints = history ? pointsInWindow(history.points, history.daily, window) : [];
   const sslChip = site.ssl ? expiryChip(site.ssl.daysRemaining, site.ssl.expiringSoon) : null;
   const allGroups = settings?.groups ?? summary?.groups ?? [];
 
