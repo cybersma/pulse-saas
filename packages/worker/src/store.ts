@@ -61,6 +61,11 @@ export async function setKv(db: D1Database, workspaceId: string, key: string, va
     .run();
 }
 
+export async function deleteKv(db: D1Database, workspaceId: string, key: string): Promise<void> {
+  const scopedKey = `${workspaceId}:${key}`;
+  await db.prepare("DELETE FROM kv WHERE k = ?").bind(scopedKey).run();
+}
+
 // ---------------------------------------------------------------------------
 // points
 // ---------------------------------------------------------------------------

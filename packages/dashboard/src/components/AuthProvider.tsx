@@ -49,6 +49,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       authenticated: me.authenticated,
       role: me.role,
       label: me.label,
+      email: me.email,
+      workspaceSlug: me.workspaceSlug,
+      canManageConfig:
+        me.canManageConfig ?? (me.role === "ADMIN" || me.role === "SUPER_ADMIN"),
       scope: me.scope,
       publicStatusPage: me.publicStatusPage,
       publicDashboard: me.publicDashboard ?? false,

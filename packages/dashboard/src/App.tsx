@@ -1,6 +1,7 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/components/AuthProvider";
+import { ToastProvider } from "@/components/ToastProvider";
 import { AppLayout } from "@/components/AppLayout";
 import { LoginScreen } from "@/components/LoginScreen";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -52,38 +53,40 @@ function PublicStatus() {
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <Suspense fallback={<RouteFallback />}>
-          <Routes>
-            {/* Public status page — standalone minimal layout, no sidebar. */}
-            <Route path="/status" element={<PublicStatus />} />
+      <ToastProvider>
+        <BrowserRouter>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              {/* Public status page — standalone minimal layout, no sidebar. */}
+              <Route path="/status" element={<PublicStatus />} />
 
-            {/* Dashboard shell. Read-only routes allow anonymous viewers when
-                `publicDashboard` is on; Settings always requires a login. */}
-            <Route
-              element={
-                <RequireAuth allowPublic>
-                  <AppLayout />
-                </RequireAuth>
-              }
-            >
-              <Route index element={<Overview />} />
-              <Route path="sites" element={<Sites />} />
-              <Route path="sites/:id" element={<SiteDetail />} />
-              <Route path="incidents" element={<Incidents />} />
+              {/* Dashboard shell. Read-only routes allow anonymous viewers when
+                  `publicDashboard` is on; Settings always requires a login. */}
               <Route
-                path="settings"
                 element={
-                  <RequireAuth>
-                    <Settings />
+                  <RequireAuth allowPublic>
+                    <AppLayout />
                   </RequireAuth>
                 }
-              />
-              <Route path="*" element={<NotFound />} />
-            </Route>
-          </Routes>
-        </Suspense>
-      </BrowserRouter>
+              >
+                <Route index element={<Overview />} />
+                <Route path="sites" element={<Sites />} />
+                <Route path="sites/:id" element={<SiteDetail />} />
+                <Route path="incidents" element={<Incidents />} />
+                <Route
+                  path="settings"
+                  element={
+                    <RequireAuth>
+                      <Settings />
+                    </RequireAuth>
+                  }
+                />
+                <Route path="*" element={<NotFound />} />
+              </Route>
+            </Routes>
+          </Suspense>
+        </BrowserRouter>
+      </ToastProvider>
     </AuthProvider>
   );
 }

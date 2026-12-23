@@ -10,6 +10,10 @@ export interface Env {
   PULSE_SESSION_SECRET?: string;
   /** Backwards-compatible alias for an existing Blip installation. */
   BLIP_SESSION_SECRET?: string;
+  /** Dedicated encryption key for workspace channel secrets in D1. */
+  PULSE_CONFIG_ENCRYPTION_KEY?: string;
+  /** Optional monitor quota per workspace (defaults to 10 when unset). */
+  PULSE_MAX_MONITORS?: string;
   /** CyberSMA Platform SSO start/verify contract. */
   PLATFORM_SSO_START_URL?: string;
   PLATFORM_SSO_VERIFY_URL?: string;
@@ -17,6 +21,8 @@ export interface Env {
   PORTAL_SERVICE_TOKEN?: string;
   /** Optional deployment workspace guard for a dedicated Pulse hostname. */
   CYBERSMA_WORKSPACE_ID?: string;
+  /** Allow the embedded demo configuration only in an explicit local setup. */
+  PULSE_ALLOW_LEGACY_CONFIG?: string;
   /**
    * Per-principal passwords, as secrets named BLIP_PW_<ID> (uppercased id).
    * Accessed dynamically; declared via index signature.

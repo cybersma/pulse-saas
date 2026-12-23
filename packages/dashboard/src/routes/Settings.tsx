@@ -1,8 +1,5 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
-  ExternalLink,
-  Github,
-  Info,
   Palette,
   Shield,
   Bell,
@@ -10,14 +7,36 @@ import {
   Mail,
   MessageSquare,
   Webhook,
+  FolderKanban,
+  Sliders,
+  Plus,
+  Pencil,
+  Trash2,
+  Loader2,
+  Save,
+  Info,
 } from "lucide-react";
-import type { ChannelType, Role } from "@blip/shared";
+import { slugify, type ChannelRecord, type ChannelType, type GroupConfig, type Role, type WorkspaceSettings } from "@blip/shared";
 import { useSummary } from "@/lib/data";
+import {
+  deleteChannel,
+  saveWorkspaceSettings,
+  testChannel,
+  useChannels,
+  useWorkspaceSettings,
+} from "@/lib/api";
 import { useBrand } from "@/components/BrandProvider";
 import { PageHeader } from "@/components/PageHeader";
+import { ChannelFormDialog } from "@/components/ChannelFormDialog";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useToast } from "@/components/ToastProvider";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth, ROLE_LABEL, ROLE_DESCRIPTION } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
@@ -31,208 +50,811 @@ const CHANNEL_ICON: Record<ChannelType, typeof Send> = {
   webhook: Webhook,
 };
 
-/**
- * Derive notification channel summaries from data we already have.
- *
- * The summary intentionally never exposes channel configs (which contain
- * secrets), so we infer the *types* of channels in use from incident/site
- * routing where possible. When nothing can be derived we show guidance instead
- * of inventing data — and we NEVER render secrets.
- */
-function useDerivedChannels(): { type: ChannelType; label: string }[] {
-  // No secret-free channel list is published in summary.json by design.
-  // Show the supported channel kinds as informational chips.
-  return useMemo(
-    () => [
-      { type: "telegram", label: "Telegram" },
-      { type: "email", label: "Email (Resend)" },
-      { type: "discord", label: "Discord" },
-      { type: "slack", label: "Slack" },
-      { type: "webhook", label: "Webhook" },
-    ],
-    [],
-  );
-}
+const CHANNEL_LABEL: Record<ChannelType, string> = {
+  telegram: "Telegram",
+  email: "Email (Resend)",
+  discord: "Discord",
+  slack: "Slack",
+  webhook: "Webhook",
+};
 
 export default function Settings() {
-  const { data, loading } = useSummary();
+  const { data: summary, reload: reloadSummary } = useSummary();
   const auth = useAuth();
-  const channels = useDerivedChannels();
+  const { toast } = useToast();
+  const { data: settings, loading: settingsLoading, setData: setSettingsData } =
+    useWorkspaceSettings(auth.authenticated);
+  const {
+    data: channels,
+    loading: channelsLoading,
+    reload: reloadChannels,
+  } = useChannels(auth.canManageConfig);
 
-  useBrand(data?.brand);
+  useBrand(settings?.brand ?? summary?.brand);
 
-  const brand = data?.brand;
+  // Branding & Access form state
+  const [brandName, setBrandName] = useState("");
+  const [tagline, setTagline] = useState("");
+  const [primaryColor, setPrimaryColor] = useState("#1a73e8");
+  const [logoUrl, setLogoUrl] = useState("");
+  const [website, setWebsite] = useState("");
+  const [supportUrl, setSupportUrl] = useState("");
+  const [publicStatusPage, setPublicStatusPage] = useState(true);
+  const [publicDashboard, setPublicDashboard] = useState(false);
+
+  // Groups form state
+  const [groups, setGroups] = useState<GroupConfig[]>([]);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newGroupIcon, setNewGroupIcon] = useState("");
+  const [newGroupDesc, setNewGroupDesc] = useState("");
+
+  // Defaults form state
+  const [timeoutMs, setTimeoutMs] = useState("10000");
+  const [retries, setRetries] = useState("2");
+  const [degradedThresholdMs, setDegradedThresholdMs] = useState("2000");
+  const [sslWarnDays, setSslWarnDays] = useState("30");
+  const [domainWarnDays, setDomainWarnDays] = useState("30, 15, 7");
+
+  // Save & modal state
+  const [saving, setSaving] = useState(false);
+  const [channelDialogOpen, setChannelDialogOpen] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<ChannelRecord | null>(null);
+  const [deleteChannelTarget, setDeleteChannelTarget] = useState<ChannelRecord | null>(null);
+  const [deletingChannel, setDeletingChannel] = useState(false);
+  const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!settings) return;
+    setBrandName(settings.brand.name ?? "");
+    setTagline(settings.brand.tagline ?? "");
+    setPrimaryColor(settings.brand.primaryColor ?? "#1a73e8");
+    setLogoUrl(settings.brand.logoUrl ?? "");
+    setWebsite(settings.brand.website ?? "");
+    setSupportUrl(settings.brand.supportUrl ?? "");
+    setPublicStatusPage(settings.access.publicStatusPage);
+    setPublicDashboard(settings.access.publicDashboard);
+    setGroups(settings.groups ?? []);
+    setTimeoutMs(String(settings.defaults.timeoutMs ?? 10000));
+    setRetries(String(settings.defaults.retries ?? 2));
+    setDegradedThresholdMs(String(settings.defaults.degradedThresholdMs ?? 2000));
+    setSslWarnDays(String(settings.defaults.sslWarnDays ?? 30));
+    setDomainWarnDays((settings.defaults.domainWarnDays ?? [30, 15, 7]).join(", "));
+  }, [settings]);
 
   const scopeSummary = useMemo(() => {
     const scope = auth.scope;
     if (scope == null || scope === "all") return "all sites and groups";
     const parts: string[] = [];
     if (scope.groups.length > 0) {
-      parts.push(`${scope.groups.length} group${scope.groups.length === 1 ? "" : "s"} (${scope.groups.join(", ")})`);
+      parts.push(
+        `${scope.groups.length} group${scope.groups.length === 1 ? "" : "s"} (${scope.groups.join(", ")})`,
+      );
     }
     if (scope.sites.length > 0) {
-      parts.push(`${scope.sites.length} site${scope.sites.length === 1 ? "" : "s"} (${scope.sites.join(", ")})`);
+      parts.push(
+        `${scope.sites.length} site${scope.sites.length === 1 ? "" : "s"} (${scope.sites.join(", ")})`,
+      );
     }
     return parts.length > 0 ? parts.join(" + ") : "no sites";
   }, [auth.scope]);
+
+  function buildWorkspaceSettingsPayload(nextGroups: GroupConfig[] = groups): WorkspaceSettings {
+    const parsedDomainWarn = domainWarnDays
+      .split(",")
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    return {
+      brand: {
+        ...(brandName.trim() ? { name: brandName.trim() } : {}),
+        ...(tagline.trim() ? { tagline: tagline.trim() } : {}),
+        ...(primaryColor.trim() ? { primaryColor: primaryColor.trim() } : {}),
+        ...(logoUrl.trim() ? { logoUrl: logoUrl.trim() } : {}),
+        ...(website.trim() ? { website: website.trim() } : {}),
+        ...(supportUrl.trim() ? { supportUrl: supportUrl.trim() } : {}),
+      },
+      defaults: {
+        timeoutMs: Number(timeoutMs) || 10000,
+        retries: Number(retries) || 0,
+        degradedThresholdMs: Number(degradedThresholdMs) || 0,
+        sslWarnDays: Number(sslWarnDays) || 30,
+        domainWarnDays: parsedDomainWarn.length > 0 ? parsedDomainWarn : [30, 15, 7],
+      },
+      groups: nextGroups,
+      access: {
+        publicStatusPage,
+        publicDashboard,
+      },
+    };
+  }
+
+  async function persistSettings(nextGroups: GroupConfig[] = groups, successMessage = "Settings saved") {
+    setSaving(true);
+    try {
+      const saved = await saveWorkspaceSettings(buildWorkspaceSettingsPayload(nextGroups));
+      setSettingsData(saved);
+      reloadSummary();
+      toast({ tone: "success", title: successMessage });
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: "Could not save settings",
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handleAddGroup(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = newGroupName.trim();
+    if (!trimmed) return;
+    const baseId = slugify(trimmed);
+    const existing = new Set(groups.map((g) => g.id));
+    let id = baseId;
+    let i = 2;
+    while (existing.has(id)) {
+      id = `${baseId}-${i++}`;
+    }
+    const next: GroupConfig[] = [
+      ...groups,
+      {
+        id,
+        name: trimmed,
+        ...(newGroupIcon.trim() ? { icon: newGroupIcon.trim() } : {}),
+        ...(newGroupDesc.trim() ? { description: newGroupDesc.trim() } : {}),
+      },
+    ];
+    setGroups(next);
+    setNewGroupName("");
+    setNewGroupIcon("");
+    setNewGroupDesc("");
+    void persistSettings(next, `Added group "${trimmed}"`);
+  }
+
+  function handleDeleteGroup(id: string) {
+    const target = groups.find((g) => g.id === id);
+    const next = groups.filter((g) => g.id !== id);
+    setGroups(next);
+    void persistSettings(next, `Removed group "${target?.name ?? id}"`);
+  }
+
+  async function handleTestChannel(channel: ChannelRecord) {
+    setTestingChannelId(channel.id);
+    try {
+      const res = await testChannel(channel.id);
+      if (res.ok) {
+        toast({
+          tone: "success",
+          title: `Test alert sent to "${channel.name}"`,
+        });
+      } else {
+        toast({
+          tone: "error",
+          title: `Failed to test "${channel.name}"`,
+          description: res.error,
+        });
+      }
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: `Failed to test "${channel.name}"`,
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setTestingChannelId(null);
+    }
+  }
+
+  async function handleConfirmDeleteChannel() {
+    if (!deleteChannelTarget) return;
+    setDeletingChannel(true);
+    try {
+      await deleteChannel(deleteChannelTarget.id);
+      toast({ tone: "success", title: `Deleted channel "${deleteChannelTarget.name}"` });
+      setDeleteChannelTarget(null);
+      reloadChannels();
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: "Could not delete channel",
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setDeletingChannel(false);
+    }
+  }
 
   return (
     <div>
       <PageHeader
         title="Settings"
-        description="Read-only overview of how this workspace is configured."
+        description="Configure branding, service groups, alert channels, and check defaults for this workspace."
       />
 
-      <div className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Info className="-mt-0.5 mr-1.5 inline size-4" />
-        Configuration is edited in the repository (
-        <code className="rounded bg-background px-1 py-0.5 text-xs">pulse.config.yaml</code>), not
-        here. Commit a change and the next monitoring run picks it up.
-      </div>
+      {!auth.canManageConfig && (
+        <div className="mb-6 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          <Info className="-mt-0.5 mr-1.5 inline size-4" />
+          You have read-only access ({auth.role ? ROLE_LABEL[auth.role] : "Viewer"}). Workspace
+          admins can modify branding, groups, monitors, and alert channels here.
+        </div>
+      )}
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        {/* Brand */}
-        <Card>
-          <CardHeader className="flex-row items-center gap-2 space-y-0">
-            <Palette className="size-4 text-muted-foreground" />
-            <CardTitle>Branding</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {loading ? (
-              <Skeleton className="h-24 w-full" />
-            ) : (
-              <dl className="space-y-2.5 text-sm">
-                <Row label="Name" value={brand?.name ?? "CyberSMA Pulse"} />
-                <Row label="Tagline" value={brand?.tagline ?? "—"} />
-                <Row
-                  label="Accent"
-                  value={
-                    <span className="inline-flex items-center gap-2">
-                      <span
-                        className="size-4 rounded-full border border-border"
-                        style={{ background: brand?.primaryColor ?? "hsl(var(--primary))" }}
-                      />
-                      <code className="text-xs">{brand?.primaryColor ?? "default"}</code>
-                    </span>
-                  }
-                />
-                {brand?.website && (
-                  <Row
-                    label="Website"
-                    value={
-                      <a
-                        href={brand.website}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-primary hover:underline"
-                      >
-                        {brand.website} <ExternalLink className="size-3" />
-                      </a>
-                    }
-                  />
-                )}
-              </dl>
+      <Tabs defaultValue="general" className="space-y-6">
+        <TabsList className="flex flex-wrap">
+          <TabsTrigger value="general" className="gap-1.5">
+            <Palette className="size-3.5" />
+            General &amp; Branding
+          </TabsTrigger>
+          <TabsTrigger value="groups" className="gap-1.5">
+            <FolderKanban className="size-3.5" />
+            Groups
+            {groups.length > 0 && (
+              <span className="ml-1 rounded-full bg-muted px-1.5 text-[10px]">{groups.length}</span>
             )}
-          </CardContent>
-        </Card>
+          </TabsTrigger>
+          <TabsTrigger value="channels" className="gap-1.5">
+            <Bell className="size-3.5" />
+            Notifications
+            {channels.length > 0 && (
+              <span className="ml-1 rounded-full bg-muted px-1.5 text-[10px]">
+                {channels.length}
+              </span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="defaults" className="gap-1.5">
+            <Sliders className="size-3.5" />
+            Defaults &amp; Access
+          </TabsTrigger>
+        </TabsList>
 
-        {/* Notification channels */}
-        <Card>
-          <CardHeader className="flex-row items-center gap-2 space-y-0">
-            <Bell className="size-4 text-muted-foreground" />
-            <CardTitle>Notification channels</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <CardDescription>
-              Supported alert channels. Tokens and webhook URLs live only in repo secrets and are
-              never shown in the dashboard.
-            </CardDescription>
-            <ul className="flex flex-wrap gap-2">
-              {channels.map((c) => {
-                const Icon = CHANNEL_ICON[c.type];
-                return (
-                  <li key={c.type}>
-                    <Badge variant="secondary" className="gap-1.5 py-1">
-                      <Icon className="size-3.5" />
-                      {c.label}
-                    </Badge>
-                  </li>
-                );
-              })}
-            </ul>
-          </CardContent>
-        </Card>
-
-        {/* Roles */}
-        <Card className="lg:col-span-2">
-          <CardHeader className="flex-row items-center gap-2 space-y-0">
-            <Shield className="size-4 text-muted-foreground" />
-            <CardTitle>Roles &amp; access</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <CardDescription>
-              You are signed in as{" "}
-              <span className="font-medium text-foreground">{auth.label ?? "a user"}</span>
-              {auth.role && (
-                <>
-                  {" "}
-                  with the{" "}
-                  <span className="font-medium text-foreground">{ROLE_LABEL[auth.role]}</span> role
-                </>
-              )}
-              . Your scope is{" "}
-              <span className="font-medium text-foreground">{scopeSummary}</span>. Access is
-              configured by CyberSMA workspace SSO. The Worker verifies the workspace identity,
-              creates a Pulse session, and filters all data server-side — the roles below only shape
-              what the UI reveals.
-            </CardDescription>
-            <ul className="grid gap-3 sm:grid-cols-2">
-              {ROLES.map((r) => (
-                <li
-                  key={r}
-                  className={cn(
-                    "rounded-lg border border-border p-3",
-                    r === auth.role && "border-primary/40 bg-primary/5",
-                  )}
+        {/* Tab 1: General & Branding */}
+        <TabsContent value="general">
+          <Card>
+            <CardHeader>
+              <CardTitle>Branding &amp; public visibility</CardTitle>
+              <CardDescription>
+                Customize how your dashboard and public status page appear to customers.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {settingsLoading ? (
+                <Skeleton className="h-56 w-full" />
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void persistSettings(groups, "Branding settings saved");
+                  }}
+                  className="space-y-4"
                 >
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium">{ROLE_LABEL[r]}</span>
-                    {r === auth.role && (
-                      <Badge variant="default" className="px-1.5 py-0 text-[10px]">
-                        You
-                      </Badge>
-                    )}
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label htmlFor="s-brand-name" className="text-xs font-medium">
+                        Display name
+                      </label>
+                      <Input
+                        id="s-brand-name"
+                        disabled={!auth.canManageConfig}
+                        value={brandName}
+                        onChange={(e) => setBrandName(e.target.value)}
+                        placeholder="CyberSMA Pulse"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="s-brand-color" className="text-xs font-medium">
+                        Accent color (hex)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          disabled={!auth.canManageConfig}
+                          value={/^#[0-9a-fA-F]{6}$/.test(primaryColor) ? primaryColor : "#1a73e8"}
+                          onChange={(e) => setPrimaryColor(e.target.value)}
+                          className="h-9 w-11 cursor-pointer rounded-lg border border-input bg-background p-1 disabled:opacity-50"
+                          aria-label="Pick accent color"
+                        />
+                        <Input
+                          id="s-brand-color"
+                          disabled={!auth.canManageConfig}
+                          value={primaryColor}
+                          onChange={(e) => setPrimaryColor(e.target.value)}
+                          placeholder="#1a73e8"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <p className="mt-1 text-sm text-muted-foreground">{ROLE_DESCRIPTION[r]}</p>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
-      </div>
 
-      <div className="mt-6 flex flex-wrap items-center gap-3 text-sm">
-        <a
-          href="https://cybersma.site"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 font-medium hover:bg-accent"
-        >
-          <Github className="size-4" /> CyberSMA docs
-          <ExternalLink className="size-3.5 opacity-60" />
-        </a>
-        <span className="text-muted-foreground">
-          Edit <code className="rounded bg-muted px-1 py-0.5 text-xs">docs/configuration.md</code>{" "}
-          for the full reference.
-        </span>
-      </div>
-    </div>
-  );
-}
+                  <div className="space-y-1.5">
+                    <label htmlFor="s-brand-tagline" className="text-xs font-medium">
+                      Status page tagline
+                    </label>
+                    <Input
+                      id="s-brand-tagline"
+                      disabled={!auth.canManageConfig}
+                      value={tagline}
+                      onChange={(e) => setTagline(e.target.value)}
+                      placeholder="Real-time status for all our services."
+                    />
+                  </div>
 
-function Row({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div className="flex items-center justify-between gap-4">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="text-right font-medium">{value}</dd>
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <label htmlFor="s-brand-website" className="text-xs font-medium">
+                        Website URL
+                      </label>
+                      <Input
+                        id="s-brand-website"
+                        disabled={!auth.canManageConfig}
+                        value={website}
+                        onChange={(e) => setWebsite(e.target.value)}
+                        placeholder="https://example.com"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="s-brand-support" className="text-xs font-medium">
+                        Support URL
+                      </label>
+                      <Input
+                        id="s-brand-support"
+                        disabled={!auth.canManageConfig}
+                        value={supportUrl}
+                        onChange={(e) => setSupportUrl(e.target.value)}
+                        placeholder="https://support.example.com"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="s-brand-logo" className="text-xs font-medium">
+                        Logo URL
+                      </label>
+                      <Input
+                        id="s-brand-logo"
+                        disabled={!auth.canManageConfig}
+                        value={logoUrl}
+                        onChange={(e) => setLogoUrl(e.target.value)}
+                        placeholder="https://example.com/logo.svg"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:grid-cols-2">
+                    <label className="flex cursor-pointer items-center justify-between gap-3 text-xs">
+                      <div>
+                        <p className="font-medium">Public status page</p>
+                        <p className="text-muted-foreground">
+                          Allow anonymous visitors to view <code className="text-[11px]">/status</code>.
+                        </p>
+                      </div>
+                      <Switch
+                        checked={publicStatusPage}
+                        disabled={!auth.canManageConfig}
+                        onCheckedChange={setPublicStatusPage}
+                      />
+                    </label>
+                    <label className="flex cursor-pointer items-center justify-between gap-3 text-xs">
+                      <div>
+                        <p className="font-medium">Public read-only dashboard</p>
+                        <p className="text-muted-foreground">
+                          Allow anonymous read-only access to public monitors.
+                        </p>
+                      </div>
+                      <Switch
+                        checked={publicDashboard}
+                        disabled={!auth.canManageConfig}
+                        onCheckedChange={setPublicDashboard}
+                      />
+                    </label>
+                  </div>
+
+                  {auth.canManageConfig && (
+                    <div className="flex justify-end">
+                      <Button type="submit" disabled={saving}>
+                        {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
+                        Save changes
+                      </Button>
+                    </div>
+                  )}
+                </form>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* Tab 2: Groups */}
+        <TabsContent value="groups" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Service groups</CardTitle>
+              <CardDescription>
+                Organize monitors by product, client, or region for filtering, status page sections, and alert routing.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {auth.canManageConfig && (
+                <form
+                  onSubmit={handleAddGroup}
+                  className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:grid-cols-[1fr_90px_1.5fr_auto]"
+                >
+                  <Input
+                    required
+                    value={newGroupName}
+                    onChange={(e) => setNewGroupName(e.target.value)}
+                    placeholder="Group name (e.g. Core APIs)"
+                  />
+                  <Input
+                    value={newGroupIcon}
+                    onChange={(e) => setNewGroupIcon(e.target.value)}
+                    placeholder="Tag/Icon"
+                    maxLength={12}
+                  />
+                  <Input
+                    value={newGroupDesc}
+                    onChange={(e) => setNewGroupDesc(e.target.value)}
+                    placeholder="Short description (optional)"
+                  />
+                  <Button type="submit" disabled={saving || !newGroupName.trim()}>
+                    <Plus className="size-4" />
+                    Add group
+                  </Button>
+                </form>
+              )}
+
+              {groups.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">
+                  No groups created yet. Add a group above to organize your monitors.
+                </p>
+              ) : (
+                <ul className="divide-y divide-border rounded-lg border border-border">
+                  {groups.map((g) => (
+                    <li key={g.id} className="flex items-center justify-between gap-4 px-4 py-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          {g.icon && <span>{g.icon}</span>}
+                          <span className="font-medium">{g.name}</span>
+                          <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                            {g.id}
+                          </code>
+                        </div>
+                        {g.description && (
+                          <p className="mt-0.5 text-xs text-muted-foreground">{g.description}</p>
+                        )}
+                      </div>
+                      {auth.canManageConfig && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 text-muted-foreground hover:text-down"
+                          disabled={saving}
+                          onClick={() => handleDeleteGroup(g.id)}
+                          aria-label={`Delete group ${g.name}`}
+                        >
+                          <Trash2 className="size-4" />
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* Tab 3: Notification Channels */}
+        <TabsContent value="channels">
+          <Card>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
+              <div>
+                <CardTitle>Notification channels</CardTitle>
+                <CardDescription className="mt-1">
+                  Send alerts to Telegram, Slack, Discord, Email (Resend), or custom webhooks. Credentials are encrypted in D1.
+                </CardDescription>
+              </div>
+              {auth.canManageConfig && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setEditingChannel(null);
+                    setChannelDialogOpen(true);
+                  }}
+                >
+                  <Plus className="size-4" />
+                  Add channel
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent>
+              {!auth.canManageConfig ? (
+                <p className="text-sm text-muted-foreground">
+                  Only workspace admins can view and manage alert channel configurations.
+                </p>
+              ) : channelsLoading ? (
+                <Skeleton className="h-32 w-full" />
+              ) : channels.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border py-10 text-center">
+                  <p className="text-sm font-medium">No notification channels configured</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Add Telegram, Slack, Discord, Email, or Webhook to receive instant outage alerts.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="mt-4"
+                    onClick={() => {
+                      setEditingChannel(null);
+                      setChannelDialogOpen(true);
+                    }}
+                  >
+                    <Plus className="size-4" />
+                    Add first channel
+                  </Button>
+                </div>
+              ) : (
+                <ul className="divide-y divide-border rounded-lg border border-border">
+                  {channels.map((ch) => {
+                    const Icon = CHANNEL_ICON[ch.type];
+                    const secretHint =
+                      ch.secretHints.botToken ??
+                      ch.secretHints.apiKey ??
+                      ch.secretHints.webhookUrl ??
+                      ch.secretHints.url;
+                    const isTesting = testingChannelId === ch.id;
+                    return (
+                      <li
+                        key={ch.id}
+                        className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Icon className="size-4 text-muted-foreground" />
+                            <span className="font-medium">{ch.name}</span>
+                            <Badge variant="secondary" className="text-[11px]">
+                              {CHANNEL_LABEL[ch.type]}
+                            </Badge>
+                            {!ch.enabled && (
+                              <Badge variant="muted" className="text-[11px]">
+                                Disabled
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                            {ch.settings.chatId && <span>Chat: {ch.settings.chatId}</span>}
+                            {ch.settings.to && ch.settings.to.length > 0 && (
+                              <span>To: {ch.settings.to.join(", ")}</span>
+                            )}
+                            {secretHint && <span>Credential: {secretHint}</span>}
+                            <span>
+                              Events: {ch.events?.length ? ch.events.join(", ") : "all"}
+                            </span>
+                            {ch.minDownMinutes ? (
+                              <span>Delay: {ch.minDownMinutes}m</span>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isTesting}
+                            onClick={() => void handleTestChannel(ch)}
+                          >
+                            {isTesting ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <Send className="size-3.5" />
+                            )}
+                            Test
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-8"
+                            onClick={() => {
+                              setEditingChannel(ch);
+                              setChannelDialogOpen(true);
+                            }}
+                            aria-label={`Edit ${ch.name}`}
+                          >
+                            <Pencil className="size-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-8 text-muted-foreground hover:text-down"
+                            onClick={() => setDeleteChannelTarget(ch)}
+                            aria-label={`Delete ${ch.name}`}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* Tab 4: Defaults & Access */}
+        <TabsContent value="defaults" className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle>Default check thresholds</CardTitle>
+              <CardDescription>
+                Applied to every monitor unless overridden in that monitor&apos;s advanced settings.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {settingsLoading ? (
+                <Skeleton className="h-36 w-full" />
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void persistSettings(groups, "Default thresholds saved");
+                  }}
+                  className="space-y-4"
+                >
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <label htmlFor="d-timeout" className="text-xs font-medium">
+                        Timeout (ms)
+                      </label>
+                      <Input
+                        id="d-timeout"
+                        type="number"
+                        min={1000}
+                        max={30000}
+                        disabled={!auth.canManageConfig}
+                        value={timeoutMs}
+                        onChange={(e) => setTimeoutMs(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="d-retries" className="text-xs font-medium">
+                        Retries before down
+                      </label>
+                      <Input
+                        id="d-retries"
+                        type="number"
+                        min={0}
+                        max={5}
+                        disabled={!auth.canManageConfig}
+                        value={retries}
+                        onChange={(e) => setRetries(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="d-degraded" className="text-xs font-medium">
+                        Degraded threshold (ms)
+                      </label>
+                      <Input
+                        id="d-degraded"
+                        type="number"
+                        min={0}
+                        max={60000}
+                        disabled={!auth.canManageConfig}
+                        value={degradedThresholdMs}
+                        onChange={(e) => setDegradedThresholdMs(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label htmlFor="d-ssl-warn" className="text-xs font-medium">
+                        SSL certificate warning window (days)
+                      </label>
+                      <Input
+                        id="d-ssl-warn"
+                        type="number"
+                        min={1}
+                        max={365}
+                        disabled={!auth.canManageConfig}
+                        value={sslWarnDays}
+                        onChange={(e) => setSslWarnDays(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="d-dom-warn" className="text-xs font-medium">
+                        Domain expiry warning windows (days, comma-separated)
+                      </label>
+                      <Input
+                        id="d-dom-warn"
+                        disabled={!auth.canManageConfig}
+                        value={domainWarnDays}
+                        onChange={(e) => setDomainWarnDays(e.target.value)}
+                        placeholder="30, 15, 7"
+                      />
+                    </div>
+                  </div>
+
+                  {auth.canManageConfig && (
+                    <div className="flex justify-end">
+                      <Button type="submit" disabled={saving}>
+                        {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
+                        Save defaults
+                      </Button>
+                    </div>
+                  )}
+                </form>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Roles overview */}
+          <Card>
+            <CardHeader className="flex-row items-center gap-2 space-y-0">
+              <Shield className="size-4 text-muted-foreground" />
+              <CardTitle>Roles &amp; access</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <CardDescription>
+                Signed in as{" "}
+                <span className="font-medium text-foreground">{auth.label ?? "a user"}</span>
+                {auth.role && (
+                  <>
+                    {" "}
+                    with the{" "}
+                    <span className="font-medium text-foreground">{ROLE_LABEL[auth.role]}</span> role
+                  </>
+                )}
+                . Scope: <span className="font-medium text-foreground">{scopeSummary}</span>.
+                Access is verified by CyberSMA workspace SSO and enforced server-side in the Worker.
+              </CardDescription>
+              <ul className="grid gap-3 sm:grid-cols-2">
+                {ROLES.map((r) => (
+                  <li
+                    key={r}
+                    className={cn(
+                      "rounded-lg border border-border p-3",
+                      r === auth.role && "border-primary/40 bg-primary/5",
+                    )}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{ROLE_LABEL[r]}</span>
+                      {r === auth.role && (
+                        <Badge variant="default" className="px-1.5 py-0 text-[10px]">
+                          You
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="mt-1 text-sm text-muted-foreground">{ROLE_DESCRIPTION[r]}</p>
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+
+      {auth.canManageConfig && (
+        <>
+          <ChannelFormDialog
+            open={channelDialogOpen}
+            onClose={() => setChannelDialogOpen(false)}
+            initial={editingChannel}
+            groups={groups}
+            onSaved={reloadChannels}
+          />
+          <ConfirmDialog
+            open={deleteChannelTarget !== null}
+            onClose={() => setDeleteChannelTarget(null)}
+            onConfirm={() => void handleConfirmDeleteChannel()}
+            title={`Delete channel "${deleteChannelTarget?.name ?? ""}"?`}
+            description="Alerts will no longer be delivered through this channel. Stored credentials will be permanently removed."
+            confirmLabel="Delete channel"
+            destructive
+            busy={deletingChannel}
+          />
+        </>
+      )}
     </div>
   );
 }

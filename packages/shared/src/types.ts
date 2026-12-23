@@ -412,3 +412,103 @@ export interface Summary {
   /** Active + recently-resolved incidents (most recent first). */
   incidents: Incident[];
 }
+
+// ---------------------------------------------------------------------------
+// Runtime configuration API contracts (UI <-> Worker <-> D1)
+// ---------------------------------------------------------------------------
+
+/** Persisted monitor record stored in D1 (`pulse_monitor_configs`). */
+export interface MonitorRecord {
+  id: string;
+  config: SiteConfig;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MonitorQuota {
+  used: number;
+  limit: number | null;
+}
+
+export interface MonitorListResponse {
+  workspaceId: string;
+  workspaceSlug?: string;
+  quota: MonitorQuota;
+  monitors: MonitorRecord[];
+}
+
+export interface MonitorTestResult {
+  ok: boolean;
+  status: Status;
+  responseTime: number | null;
+  httpStatus?: number;
+  error?: string;
+  checkedAt: string;
+}
+
+export interface WorkspaceAccessSettings {
+  publicStatusPage: boolean;
+  publicDashboard: boolean;
+}
+
+export interface WorkspaceSettings {
+  brand: BrandConfig;
+  defaults: EngineDefaults;
+  groups: GroupConfig[];
+  access: WorkspaceAccessSettings;
+  updatedAt?: string;
+}
+
+/** Non-sensitive channel configuration fields returned to the dashboard. */
+export interface ChannelPublicSettings {
+  chatId?: string;
+  from?: string;
+  to?: string[];
+  method?: "POST" | "PUT";
+  headers?: Record<string, string>;
+}
+
+/** Secret fields accepted on channel create/update (stored encrypted in D1). */
+export interface ChannelSecretInput {
+  botToken?: string;
+  apiKey?: string;
+  webhookUrl?: string;
+  url?: string;
+}
+
+/** Masked hints returned by the API so plaintext secrets never leave the Worker. */
+export interface ChannelSecretHints {
+  botToken?: string;
+  apiKey?: string;
+  webhookUrl?: string;
+  url?: string;
+}
+
+export interface ChannelRecord {
+  id: string;
+  type: ChannelType;
+  name: string;
+  enabled: boolean;
+  events?: EventType[];
+  sites?: string[];
+  groups?: string[];
+  minDownMinutes?: number;
+  settings: ChannelPublicSettings;
+  secretHints: ChannelSecretHints;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChannelUpsertInput {
+  id?: string;
+  type: ChannelType;
+  name: string;
+  enabled?: boolean;
+  events?: EventType[];
+  sites?: string[];
+  groups?: string[];
+  minDownMinutes?: number;
+  settings?: ChannelPublicSettings;
+  secrets?: ChannelSecretInput;
+}

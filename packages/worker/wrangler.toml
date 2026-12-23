@@ -73,5 +73,6 @@ run_worker_first = ["/api/*", "/__*", "/data/*", "/auth/*"]
 # probes. Defaults to 6h in code when unset.
 [vars]
 SSL_REFRESH_HOURS = "6"
+PULSE_MAX_MONITORS = "10"
 PLATFORM_SSO_START_URL = "https://cybersma.site/api/auth/sso/start"
 PLATFORM_SSO_VERIFY_URL = "https://cybersma.site/api/internal/pulse/sso/verify"

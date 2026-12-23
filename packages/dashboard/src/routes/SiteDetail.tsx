@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   ExternalLink,
@@ -7,15 +7,31 @@ import {
   Globe,
   Clock,
   Gauge,
+  RefreshCw,
+  Pencil,
+  Pause,
+  Play,
+  Trash2,
+  Loader2,
 } from "lucide-react";
-import type { HistoryPoint, SiteSummary } from "@blip/shared";
+import type { HistoryPoint, MonitorRecord, SiteSummary } from "@blip/shared";
 import { useSummary, useHistory } from "@/lib/data";
+import {
+  checkMonitorNow,
+  deleteMonitor,
+  fetchMonitor,
+  patchMonitor,
+  useWorkspaceSettings,
+} from "@/lib/api";
 import { useAuth, siteInScope } from "@/lib/auth";
 import { useBrand } from "@/components/BrandProvider";
 import { StatusBadge } from "@/components/StatusBadge";
 import { UptimeBar } from "@/components/UptimeBar";
 import { ResponseChart } from "@/components/charts/ResponseChart";
 import { UptimeChart } from "@/components/charts/UptimeChart";
+import { MonitorFormDialog } from "@/components/MonitorFormDialog";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useToast } from "@/components/ToastProvider";
 import { EmptyState, ErrorState } from "@/components/States";
 import { IncidentRow } from "@/components/IncidentRow";
 import { Button } from "@/components/ui/button";
@@ -113,10 +129,19 @@ function pointsInWindow(points: HistoryPoint[], window: Window): HistoryPoint[] 
 
 export default function SiteDetail() {
   const { id } = useParams<{ id: string }>();
-  const { data: summary, loading: summaryLoading } = useSummary();
+  const navigate = useNavigate();
+  const { data: summary, loading: summaryLoading, reload: reloadSummary } = useSummary();
   const { data: history, loading: historyLoading, error: historyError, reload } = useHistory(id);
   const auth = useAuth();
+  const { data: settings } = useWorkspaceSettings(auth.canManageConfig);
+  const { toast } = useToast();
   const [window, setWindow] = useState<Window>("24h");
+  const [checking, setChecking] = useState(false);
+  const [pausing, setPausing] = useState(false);
+  const [editRecord, setEditRecord] = useState<MonitorRecord | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useBrand(summary?.brand);
 
@@ -171,8 +196,101 @@ export default function SiteDetail() {
 
   const ds = siteDisplayStatus(site);
   const windowedPoints = history ? pointsInWindow(history.points, window) : [];
-
   const sslChip = site.ssl ? expiryChip(site.ssl.daysRemaining, site.ssl.expiringSoon) : null;
+  const allGroups = settings?.groups ?? summary?.groups ?? [];
+
+  async function handleCheckNow() {
+    if (!site) return;
+    setChecking(true);
+    try {
+      const res = await checkMonitorNow(site.id);
+      toast({
+        tone: res.status === "down" ? "error" : "success",
+        title: `${site.name}: ${res.status.toUpperCase()}`,
+        description:
+          res.responseTime !== null
+            ? `${res.httpStatus ? `HTTP ${res.httpStatus} · ` : ""}${res.responseTime} ms`
+            : res.error,
+      });
+      reloadSummary();
+      reload();
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: "Check failed",
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function handleOpenEdit() {
+    if (!site) return;
+    try {
+      const record = await fetchMonitor(site.id);
+      setEditRecord(record);
+    } catch {
+      setEditRecord({
+        id: site.id,
+        enabled: true,
+        createdAt: "",
+        updatedAt: "",
+        config: {
+          id: site.id,
+          name: site.name,
+          url: site.url,
+          group: site.group,
+          description: site.description,
+          tags: site.tags,
+          public: site.public,
+          paused: site.paused,
+          ssl: Boolean(site.ssl),
+          domain: Boolean(site.domain),
+        },
+      });
+    }
+    setEditOpen(true);
+  }
+
+  async function handleTogglePause() {
+    if (!site) return;
+    setPausing(true);
+    try {
+      const nextPaused = !site.paused;
+      await patchMonitor(site.id, { paused: nextPaused });
+      toast({
+        tone: "info",
+        title: nextPaused ? `Paused "${site.name}"` : `Resumed "${site.name}"`,
+      });
+      reloadSummary();
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: "Could not update monitor",
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setPausing(false);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!site) return;
+    setDeleting(true);
+    try {
+      await deleteMonitor(site.id);
+      toast({ tone: "success", title: `Deleted "${site.name}"` });
+      navigate("/sites");
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: "Could not delete monitor",
+        description: err instanceof Error ? err.message : undefined,
+      });
+      setDeleting(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -204,6 +322,50 @@ export default function SiteDetail() {
             </p>
           )}
         </div>
+
+        {auth.canManageConfig && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={checking || site.paused}
+              onClick={() => void handleCheckNow()}
+            >
+              {checking ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+              Check now
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void handleOpenEdit()}
+            >
+              <Pencil className="size-3.5" />
+              Edit
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={pausing}
+              onClick={() => void handleTogglePause()}
+            >
+              {site.paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+              {site.paused ? "Resume" : "Pause"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="text-down hover:bg-down-soft hover:text-down"
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 className="size-3.5" />
+              Delete
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Stat pills */}
@@ -370,6 +532,31 @@ export default function SiteDetail() {
       <p className="text-xs text-muted-foreground">
         Last checked {dateTime(site.lastChecked)} · {relativeTime(site.lastChecked)}
       </p>
+
+      {auth.canManageConfig && (
+        <>
+          <MonitorFormDialog
+            open={editOpen}
+            onClose={() => setEditOpen(false)}
+            initial={editRecord}
+            groups={allGroups}
+            onSaved={() => {
+              reloadSummary();
+              reload();
+            }}
+          />
+          <ConfirmDialog
+            open={confirmDelete}
+            onClose={() => setConfirmDelete(false)}
+            onConfirm={() => void handleConfirmDelete()}
+            title={`Delete "${site.name}"?`}
+            description="This monitor will stop being checked and its active dashboard summary, rollups, and open incidents will be removed."
+            confirmLabel="Delete monitor"
+            destructive
+            busy={deleting}
+          />
+        </>
+      )}
     </div>
   );
 }

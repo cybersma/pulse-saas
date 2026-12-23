@@ -20,6 +20,10 @@ export interface AuthMe {
   authenticated: boolean;
   role?: Role;
   label?: string;
+  email?: string;
+  workspaceId?: string;
+  workspaceSlug?: string;
+  canManageConfig?: boolean;
   scope?: Scope;
   publicStatusPage: boolean;
   /** Anonymous viewers may see the full read-only dashboard (public sites). */
@@ -41,8 +45,8 @@ export const ROLE_LABEL: Record<Role, string> = {
 };
 
 export const ROLE_DESCRIPTION: Record<Role, string> = {
-  SUPER_ADMIN: "Full access to every site, group, and configuration surface.",
-  ADMIN: "Full read access to all sites and groups across the workspace.",
+  SUPER_ADMIN: "Full access to every site, group, monitor, and workspace configuration.",
+  ADMIN: "Manage monitors, groups, branding, and notification channels across the workspace.",
   CLIENT: "Scoped to their own groups/sites — sees only their tenant's status.",
   VIEWER: "Read-only access to the sites and groups they are granted.",
 };
@@ -85,6 +89,8 @@ function devFallback(): AuthMe {
       authenticated: true,
       role: DEV_ROLE,
       label: "Dev user",
+      workspaceSlug: "dev",
+      canManageConfig: DEV_ROLE === "ADMIN" || DEV_ROLE === "SUPER_ADMIN",
       scope: "all",
       publicStatusPage: true,
       publicDashboard: true,
@@ -176,6 +182,10 @@ export interface AuthContextValue {
   authenticated: boolean;
   role?: Role;
   label?: string;
+  email?: string;
+  workspaceSlug?: string;
+  /** True when the signed-in user has ADMIN or SUPER_ADMIN permissions. */
+  canManageConfig: boolean;
   scope?: Scope;
   publicStatusPage: boolean;
   /** Anonymous viewers may see the full read-only dashboard (public sites). */
@@ -190,6 +200,7 @@ export interface AuthContextValue {
 
 export const AuthContext = createContext<AuthContextValue>({
   authenticated: false,
+  canManageConfig: false,
   publicStatusPage: false,
   publicDashboard: false,
   loading: true,

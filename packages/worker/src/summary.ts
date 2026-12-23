@@ -26,6 +26,7 @@ import {
   windowStats,
 } from "./store.js";
 import { iso, MS_PER_DAY } from "./time.js";
+import type { IncrementalMetrics } from "./incremental.js";
 
 /**
  * Per-site history blob: raw points for the last 7 days + 90-day daily rollups.
@@ -174,6 +175,98 @@ export async function buildSummary(
     generatedAt: iso(now),
     brand,
     overall,
+    totals,
+    groups,
+    sites: siteSummaries,
+    incidents,
+  };
+}
+
+/**
+ * Build the dashboard summary from incremental metrics. Unlike buildSummary,
+ * this path never scans the points table and is safe to run on every queue
+ * tick as the number of monitors and retained history grows.
+ */
+export function buildSummaryFromMetrics(
+  config: ResolvedConfig,
+  state: WorkerState,
+  incidents: Incident[],
+  metrics: Map<string, IncrementalMetrics>,
+  now: number = Date.now(),
+): Summary {
+  const siteSummaries: SiteSummary[] = config.sites.map((site) => {
+    const ss = state.sites[site.id];
+    const metric = metrics.get(site.id) || {
+      uptime24h: 1,
+      uptime7d: 1,
+      uptime30d: 1,
+      uptime90d: 1,
+      avgResponse24h: null,
+      spark: [],
+    };
+    const summary: SiteSummary = {
+      id: site.id,
+      name: site.name,
+      url: site.url,
+      public: site.public,
+      status: site.paused ? "up" : ss?.lastStatus ?? "down",
+      responseTime: ss?.responseTime ?? null,
+      lastChecked: ss?.lastChecked ?? iso(now),
+      uptime24h: site.paused ? 1 : metric.uptime24h,
+      uptime7d: site.paused ? 1 : metric.uptime7d,
+      uptime30d: site.paused ? 1 : metric.uptime30d,
+      uptime90d: site.paused ? 1 : metric.uptime90d,
+      avgResponse24h: site.paused ? null : metric.avgResponse24h,
+      spark: site.paused ? [] : metric.spark,
+    };
+    if (site.group) summary.group = site.group;
+    if (site.description) summary.description = site.description;
+    if (site.tags) summary.tags = site.tags;
+    if (site.paused) summary.paused = true;
+    if (ss?.httpStatus !== undefined) summary.httpStatus = ss.httpStatus;
+    if (ss?.error && ss.error !== "paused") summary.error = ss.error;
+    if (ss?.ssl) summary.ssl = ss.ssl;
+    if (ss?.domain) summary.domain = ss.domain;
+    return summary;
+  });
+
+  const totals: SummaryTotals = { sites: siteSummaries.length, up: 0, down: 0, degraded: 0, paused: 0, uptime: 0 };
+  let uptimeSum = 0;
+  let uptimeCount = 0;
+  for (const site of siteSummaries) {
+    if (site.paused) {
+      totals.paused += 1;
+      continue;
+    }
+    if (site.status === "up") totals.up += 1;
+    else if (site.status === "down") totals.down += 1;
+    else totals.degraded += 1;
+    uptimeSum += site.uptime24h;
+    uptimeCount += 1;
+  }
+  totals.uptime = uptimeCount ? uptimeSum / uptimeCount : 1;
+
+  const summaryById = new Map(siteSummaries.map((site) => [site.id, site]));
+  const groups: GroupSummary[] = config.groups.map((group) => {
+    const memberIds = config.sites.filter((site) => site.group === group.id).map((site) => site.id);
+    const statuses = memberIds
+      .map((id) => summaryById.get(id))
+      .filter((site): site is SiteSummary => site !== undefined && !site.paused)
+      .map((site) => site.status);
+    return {
+      id: group.id,
+      name: group.name,
+      status: overallStatus(statuses),
+      siteIds: memberIds,
+      ...(group.description ? { description: group.description } : {}),
+      ...(group.icon ? { icon: group.icon } : {}),
+    };
+  });
+
+  return {
+    generatedAt: iso(now),
+    brand: config.brand,
+    overall: overallStatus(siteSummaries.filter((site) => !site.paused).map((site) => site.status)),
     totals,
     groups,
     sites: siteSummaries,

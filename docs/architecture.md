@@ -27,8 +27,8 @@ host — the Worker probes your sites on a cron, stores results in Cloudflare D1
                        ▼          Telegram · Email · Discord
         ┌──────────────────────┐  Slack · generic webhook
         │   Cloudflare D1       │
-        │   points (raw)        │
-        │   kv  (JSON blobs)    │
+        │   points (raw, audit) │
+        │   kv (state/rollups)  │
         └──────────────────────┘
                        │
                        ▼
@@ -55,8 +55,10 @@ with two entry points:
    are cached between ticks.
 3. Resolves each result to `up` / `degraded` / `down`, applying retries and the
    degraded threshold.
-4. Appends raw points to D1, rolls older points into daily summaries, opens/closes
-   incidents, and precomputes the `summary` / `history:<id>` / `incidents` blobs.
+4. Appends a raw point for audit/history, updates one incremental rollup per
+   monitor, opens/closes incidents, and precomputes the `summary` /
+   `history:<id>` / `incidents` blobs. It does not rescan retained raw points
+   on every tick.
 5. Sends notifications for state transitions through the configured channels.
 
 **`fetch()`** serves HTTP. `/data/*.json` is served live from D1, `/auth/*`
@@ -72,7 +74,7 @@ No database to host. D1 is Cloudflare's managed SQLite, bound to the Worker as
 | Table    | Purpose |
 |----------|---------|
 | `points` | Raw per-site history points (capped per site, then rolled up daily). |
-| `kv`     | JSON state + precomputed blobs: `summary`, `history:<id>`, `incidents`. |
+| `kv`     | JSON state, incremental `rollup:<id>` records and precomputed blobs: `summary`, `history:<id>`, `incidents`. |
 
 The `/data/*.json` the dashboard fetches is byte-shape-compatible with the
 `Summary`, `SiteHistory`, and `Incident[]` types in
@@ -89,7 +91,9 @@ no separate hosting step.
 
 ## Data flow timing
 
-1. **Every 5 min:** the Worker's `scheduled()` handler probes and writes to D1.
+1. **Every 5 min:** the Worker's `scheduled()` handler probes and updates the
+   compact per-monitor rollup. Raw points are retained for audit, while uptime
+   windows and daily charts are calculated from the rollup.
 2. **On every request:** `fetch()` serves the dashboard and reads the latest
    blobs from D1 — no rebuild or redeploy needed for data to update.
 3. **Clients** can re-poll `summary.json` on an interval (`VITE_REFRESH_MS`).
@@ -106,8 +110,11 @@ HTTP/TCP checks, which run concurrently.
 | ≤ 100 | 10 min               | Halve the cron frequency. |
 
 To go bigger: raise the interval, or split sites across multiple Workers. The
-free tier covers 100k requests/day and 5M D1 rows read/day — far more than a
-5-minute cron and a handful of dashboard viewers consume.
+The worker keeps D1 reads bounded by the number of active monitors rather than
+the full retained history: each monitor reads one state row, one rollup and one
+short history blob per tick. This keeps the design viable as workspaces grow;
+the remaining limit is Worker CPU/concurrency, which should be managed by
+batching or sharding checks when the monitor count becomes large.
 
 ## Why a Cloudflare Worker?
 

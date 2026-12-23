@@ -61,6 +61,13 @@ interface ResourceOptions {
   enabled?: boolean;
 }
 
+const dataChangeListeners = new Set<() => void>();
+
+/** Notify all active data hooks (`useSummary`, `useHistory`, `useIncidents`) to refetch. */
+export function notifyDataChanged(): void {
+  for (const listener of dataChangeListeners) listener();
+}
+
 /**
  * Generic polling resource hook. Minimal by design — no external data lib.
  * Keeps the last good data across refreshes and only surfaces hard errors.
@@ -82,10 +89,12 @@ export function useResource<T>(
 
   useEffect(() => {
     mounted.current = true;
+    dataChangeListeners.add(reload);
     return () => {
       mounted.current = false;
+      dataChangeListeners.delete(reload);
     };
-  }, []);
+  }, [reload]);
 
   useEffect(() => {
     if (!enabled || path == null) {

@@ -29,6 +29,8 @@ export interface SiteState {
   domainRefreshedAt?: number;
   /** Epoch ms / ISO of the last check. */
   lastChecked?: string;
+  /** Five-minute idempotency bucket; prevents queue retries from duplicating a check. */
+  lastCheckBucket?: number;
   /** Last response time (ms). */
   responseTime?: number | null;
   /** Last HTTP status. */
@@ -48,6 +50,8 @@ export interface WorkerState {
   sites: Record<string, SiteState>;
   alerts?: AlertLedger;
   updatedAt?: string;
+  /** Epoch ms of the last raw-point retention cleanup. */
+  lastPrunedAt?: number;
 }
 
 export const EMPTY_STATE: WorkerState = { version: 1, sites: {}, alerts: {} };

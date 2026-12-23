@@ -5,15 +5,21 @@ import {
   ArrowDownCircle,
   Gauge,
   AlertTriangle,
+  Plus,
 } from "lucide-react";
 import { useSummary } from "@/lib/data";
+import { useMonitors, useWorkspaceSettings } from "@/lib/api";
 import { useAuth, scopedSites } from "@/lib/auth";
 import { useBrand } from "@/components/BrandProvider";
 import { PageHeader } from "@/components/PageHeader";
 import { OverallBanner } from "@/components/OverallBanner";
 import { StatCard } from "@/components/StatCard";
 import { SiteCard } from "@/components/SiteCard";
+import { MonitorFormDialog } from "@/components/MonitorFormDialog";
+import { QuickCreateMonitorCard } from "@/components/QuickCreateMonitorCard";
 import { CardGridSkeleton, EmptyState, ErrorState } from "@/components/States";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -29,8 +35,12 @@ import { overallStatus } from "@blip/shared";
 export default function Overview() {
   const { data, error, loading, reload } = useSummary();
   const auth = useAuth();
+  const { data: monitorsRes, reload: reloadMonitors } = useMonitors(auth.canManageConfig);
+  const { data: settings } = useWorkspaceSettings(auth.canManageConfig);
   const search = useLayoutSearch();
   const [group, setGroup] = useState<string>("all");
+  const [formOpen, setFormOpen] = useState(false);
+  const [prefill, setPrefill] = useState<{ name?: string; url?: string } | undefined>();
 
   useBrand(data?.brand);
 
@@ -79,6 +89,15 @@ export default function Overview() {
     return data.groups.filter((g) => visibleGroupIds.has(g.id));
   }, [data, visibleSites]);
 
+  const allGroups = settings?.groups ?? data?.groups ?? [];
+  const quota = monitorsRes?.quota;
+  const limitReached = quota != null && quota.limit !== null && quota.used >= quota.limit;
+
+  function handleSaved() {
+    reload();
+    reloadMonitors();
+  }
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -110,6 +129,29 @@ export default function Overview() {
       <PageHeader
         title="Overview"
         description="Live health across every monitored target."
+        actions={
+          auth.canManageConfig ? (
+            <>
+              {quota && quota.limit !== null && (
+                <Badge variant="secondary" className="py-1 text-xs tabular-nums">
+                  {quota.used} / {quota.limit} monitors
+                </Badge>
+              )}
+              <Button
+                type="button"
+                disabled={limitReached}
+                title={limitReached ? `Limit reached (${quota?.used}/${quota?.limit})` : undefined}
+                onClick={() => {
+                  setPrefill(undefined);
+                  setFormOpen(true);
+                }}
+              >
+                <Plus className="size-4" />
+                Add monitor
+              </Button>
+            </>
+          ) : undefined
+        }
       />
 
       <OverallBanner status={overall} generatedAt={data.generatedAt} />
@@ -169,20 +211,41 @@ export default function Overview() {
       </div>
 
       {filtered.length === 0 ? (
-        <EmptyState
-          title={search ? "No sites match your search" : "Waiting for the first check"}
-          hint={
-            search
-              ? "Try a different name, URL, or tag."
-              : "CyberSMA Pulse probes every 5 minutes — if you just deployed, results appear after the first run. Otherwise, add sites to pulse.config.yaml."
-          }
-        />
+        search || group !== "all" ? (
+          <EmptyState
+            title="No sites match your filter"
+            hint="Try a different search query or group."
+          />
+        ) : auth.canManageConfig ? (
+          <QuickCreateMonitorCard
+            onCreated={handleSaved}
+            onOpenAdvanced={(p) => {
+              setPrefill(p);
+              setFormOpen(true);
+            }}
+          />
+        ) : (
+          <EmptyState
+            title="No monitors configured yet"
+            hint="Ask a workspace admin to add monitors from the Pulse dashboard."
+          />
+        )
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {filtered.map((site) => (
             <SiteCard key={site.id} site={site} />
           ))}
         </div>
+      )}
+
+      {auth.canManageConfig && (
+        <MonitorFormDialog
+          open={formOpen}
+          onClose={() => setFormOpen(false)}
+          prefill={prefill}
+          groups={allGroups}
+          onSaved={handleSaved}
+        />
       )}
     </div>
   );

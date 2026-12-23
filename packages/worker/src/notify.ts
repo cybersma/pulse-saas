@@ -140,7 +140,7 @@ async function post(
   }
 }
 
-async function sendChannel(
+export async function sendChannel(
   channel: ChannelConfig,
   event: NotifyEvent,
   env: Env,

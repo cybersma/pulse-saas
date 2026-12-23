@@ -30,6 +30,8 @@ export interface Session {
   label: string;
   email?: string;
   workspaceId?: string;
+  workspaceSlug?: string;
+  deploymentId?: string;
   workspaceRole?: string;
   groups: string[];
   sites: string[];
@@ -199,6 +201,8 @@ export async function loginResponse(principal: Principal, env: Env): Promise<Res
     pid: principal.id,
     role: principal.role,
     label: principal.label,
+    workspaceId: "legacy",
+    deploymentId: "local",
     groups: principal.groups ?? [],
     sites: principal.sites ?? [],
     exp,
@@ -213,6 +217,8 @@ export interface PlatformSsoIdentity {
   email: string;
   name?: string;
   workspaceId: string;
+  workspaceSlug?: string;
+  deploymentId?: string;
   workspaceRole?: string;
 }
 
@@ -234,15 +240,18 @@ export async function verifyPlatformSsoToken(
     body: JSON.stringify({ token: rawToken }),
   });
   const body = (await response.json().catch(() => ({}))) as {
-    error?: string; message?: string; productCode?: string; email?: string; name?: string;
-    workspaceId?: string; workspaceRole?: string;
-    user?: { email?: string; name?: string; fullName?: string; workspaceId?: string; workspaceRole?: string };
+    error?: string; message?: string; productCode?: string; email?: string; name?: string; fullName?: string;
+    workspaceId?: string; workspaceSlug?: string; deploymentId?: string; workspaceRole?: string;
+    user?: {
+      email?: string; name?: string; fullName?: string; workspaceId?: string;
+      workspaceSlug?: string; deploymentId?: string; workspaceRole?: string;
+    };
   };
-  const user: {
-    email?: string; name?: string; fullName?: string; workspaceId?: string; workspaceRole?: string;
-  } = body.user ?? body;
+  const user = body.user ?? body;
   const email = user.email?.trim() ?? "";
-  const workspaceId = user.workspaceId?.trim() ?? "";
+  const workspaceId = (user.workspaceId ?? body.workspaceId)?.trim() ?? "";
+  const workspaceSlug = (user.workspaceSlug ?? body.workspaceSlug)?.trim() || undefined;
+  const deploymentId = (user.deploymentId ?? body.deploymentId)?.trim() || undefined;
   if (!response.ok || !["website-monitoring", "pulse"].includes(body.productCode ?? "")) {
     throw new Error(body.error || body.message || "SSO token không hợp lệ hoặc đã hết hạn");
   }
@@ -254,7 +263,9 @@ export async function verifyPlatformSsoToken(
     email,
     name: user.name ?? user.fullName,
     workspaceId,
-    workspaceRole: user.workspaceRole,
+    ...(workspaceSlug ? { workspaceSlug } : {}),
+    ...(deploymentId ? { deploymentId } : {}),
+    workspaceRole: user.workspaceRole ?? body.workspaceRole,
   };
 }
 
@@ -268,6 +279,8 @@ export async function platformLoginResponse(identity: PlatformSsoIdentity, env: 
     label: identity.name || identity.email,
     email: identity.email,
     workspaceId: identity.workspaceId,
+    ...(identity.workspaceSlug ? { workspaceSlug: identity.workspaceSlug } : {}),
+    ...(identity.deploymentId ? { deploymentId: identity.deploymentId } : {}),
     workspaceRole: identity.workspaceRole,
     role: identity.workspaceRole === "owner" || identity.workspaceRole === "admin" ? "ADMIN" : "VIEWER",
     groups: [],
@@ -291,12 +304,16 @@ export function jsonAuth(body: unknown, status = 200): Response {
   });
 }
 
+export function canManageConfig(session: Session | null): boolean {
+  return session !== null && (session.role === "ADMIN" || session.role === "SUPER_ADMIN");
+}
+
 export function meBody(
   session: Session | null,
   publicStatusPage: boolean,
   publicDashboard = false,
 ): Record<string, unknown> {
-  if (!session) return { authenticated: false, publicStatusPage, publicDashboard };
+  if (!session) return { authenticated: false, canManageConfig: false, publicStatusPage, publicDashboard };
   const scope =
     session.role === "SUPER_ADMIN" || session.role === "ADMIN"
       ? "all"
@@ -305,8 +322,10 @@ export function meBody(
     authenticated: true,
     role: session.role,
     label: session.label,
+    canManageConfig: canManageConfig(session),
     ...(session.email ? { email: session.email } : {}),
     ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}),
+    ...(session.workspaceSlug ? { workspaceSlug: session.workspaceSlug } : {}),
     ...(session.workspaceRole ? { workspaceRole: session.workspaceRole } : {}),
     scope,
     publicStatusPage,
