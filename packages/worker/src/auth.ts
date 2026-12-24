@@ -313,6 +313,7 @@ export function meBody(
   publicStatusPage: boolean,
   publicDashboard = false,
   statusDomainOnly = false,
+  demoMode = false,
 ): Record<string, unknown> {
   if (!session) {
     return {
@@ -321,6 +322,7 @@ export function meBody(
       publicStatusPage,
       publicDashboard,
       ...(statusDomainOnly ? { statusDomainOnly: true } : {}),
+      ...(demoMode ? { demoMode: true } : {}),
     };
   }
   const scope =
@@ -340,6 +342,7 @@ export function meBody(
     publicStatusPage,
     publicDashboard,
     ...(statusDomainOnly ? { statusDomainOnly: true } : {}),
+    ...(demoMode ? { demoMode: true } : {}),
   };
 }
 

@@ -67,8 +67,7 @@ function getEdgeCache(): Cache | null {
   }
 }
 
-export function isStatusDomainRequest(request: Request, env: Env): boolean {
-  const configured = env.PULSE_STATUS_HOSTNAME;
+function matchesHostnameList(request: Request, configured: string | undefined): boolean {
   if (!configured) return false;
   const host = new URL(request.url).hostname.toLowerCase();
   return configured
@@ -78,21 +77,34 @@ export function isStatusDomainRequest(request: Request, env: Env): boolean {
     .includes(host);
 }
 
+export function isStatusDomainRequest(request: Request, env: Env): boolean {
+  return matchesHostnameList(request, env.PULSE_STATUS_HOSTNAME);
+}
+
+export function isDemoDomainRequest(request: Request, env: Env): boolean {
+  return matchesHostnameList(request, env.PULSE_DEMO_HOSTNAME);
+}
+
 export function resolveRequestWorkspace(
   request: Request,
   session: Session | null,
   env: Env,
-): { workspaceId: string; statusDomainOnly: boolean } {
+): { workspaceId: string; statusDomainOnly: boolean; demoMode: boolean } {
   if (isStatusDomainRequest(request, env)) {
     const workspaceId =
       env.PULSE_STATUS_WORKSPACE_ID?.trim() ||
       env.CYBERSMA_WORKSPACE_ID?.trim() ||
       "cybersma-status";
-    return { workspaceId, statusDomainOnly: true };
+    return { workspaceId, statusDomainOnly: true, demoMode: false };
+  }
+  if (isDemoDomainRequest(request, env)) {
+    const workspaceId = env.PULSE_DEMO_WORKSPACE_ID?.trim() || "cybersma-demo";
+    return { workspaceId, statusDomainOnly: false, demoMode: true };
   }
   return {
     workspaceId: session?.workspaceId || env.CYBERSMA_WORKSPACE_ID || "legacy",
     statusDomainOnly: false,
+    demoMode: false,
   };
 }
 
@@ -208,11 +220,12 @@ export default {
     // --- auth endpoints ---
     if (path === "/auth/me") {
       const session = await getSession(request, env);
-      const { workspaceId, statusDomainOnly } = resolveRequestWorkspace(request, session, env);
-      const effectiveSession = statusDomainOnly ? null : session;
+      const { workspaceId, statusDomainOnly, demoMode } = resolveRequestWorkspace(request, session, env);
+      const isPublicDedicatedHost = statusDomainOnly || demoMode;
+      const effectiveSession = isPublicDedicatedHost ? null : session;
 
-      // Edge-cache /auth/me on dedicated public status hostnames to avoid D1 reads under traffic spikes.
-      const cache = statusDomainOnly && request.method === "GET" ? getEdgeCache() : null;
+      // Edge-cache /auth/me on dedicated public hostnames to avoid D1 reads under traffic spikes.
+      const cache = isPublicDedicatedHost && request.method === "GET" ? getEdgeCache() : null;
       const cacheKey = cache
         ? new Request(`https://pulse-public-cache.internal/${encodeURIComponent(workspaceId)}/auth/me`, {
             method: "GET",
@@ -230,9 +243,10 @@ export default {
       const access = await resolveWorkspaceAccess(env, workspaceId);
       const body = meBody(
         effectiveSession,
-        access.publicStatusPage,
-        statusDomainOnly ? false : access.publicDashboard,
+        demoMode ? true : access.publicStatusPage,
+        statusDomainOnly ? false : demoMode ? true : access.publicDashboard,
         statusDomainOnly,
+        demoMode,
       );
       if (cache && cacheKey) {
         const res = new Response(JSON.stringify(body), {
@@ -343,6 +357,9 @@ export default {
 
     // --- runtime configuration APIs (monitors, settings, channels) ---
     if (path.startsWith("/api/")) {
+      if (isStatusDomainRequest(request, env) || isDemoDomainRequest(request, env)) {
+        return jsonResponse({ error: "read-only public hostname" }, 403);
+      }
       const apiRes = await handleConfigApi(request, path, env);
       if (apiRes) return apiRes;
       return jsonResponse({ error: "not found" }, 404);
@@ -361,8 +378,8 @@ export default {
         });
       }
       const session = await getSession(request, env);
-      const { workspaceId, statusDomainOnly } = resolveRequestWorkspace(request, session, env);
-      const effectiveSession = statusDomainOnly ? null : session;
+      const { workspaceId, statusDomainOnly, demoMode } = resolveRequestWorkspace(request, session, env);
+      const effectiveSession = statusDomainOnly || demoMode ? null : session;
       const isAnonGet = !effectiveSession && request.method === "GET";
 
       const cache = isAnonGet ? getEdgeCache() : null;
@@ -381,7 +398,7 @@ export default {
       }
 
       const access = await resolveWorkspaceAccess(env, workspaceId);
-      if (!effectiveSession && !access.publicStatusPage && !access.publicDashboard) {
+      if (!effectiveSession && !demoMode && !access.publicStatusPage && !access.publicDashboard) {
         return jsonResponse({ error: "unauthorized" }, 401);
       }
       const scope = scopeFor(effectiveSession, access);

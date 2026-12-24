@@ -149,7 +149,7 @@ export default function Status() {
                 Website <ExternalLink className="size-3.5" />
               </a>
             )}
-            {!auth.statusDomainOnly && (
+            {!auth.statusDomainOnly && !auth.demoMode && (
               auth.authenticated ? (
                 <Button
                   variant="ghost"

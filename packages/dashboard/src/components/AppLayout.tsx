@@ -78,6 +78,25 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
 
 function UserChip() {
   const auth = useAuth();
+  // Dedicated public demo — link out to CyberSMA Portal instead of a login wall.
+  if (auth.demoMode) {
+    return (
+      <a
+        href="https://cybersma.site/portal.html"
+        target="_blank"
+        rel="noreferrer"
+        className="flex items-center gap-2.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-2 text-sm font-medium text-foreground transition-colors hover:bg-primary/10"
+      >
+        <div className="flex size-8 items-center justify-center rounded-full bg-primary/15 text-primary">
+          <ExternalLink className="size-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-xs font-medium">Public demo</p>
+          <p className="truncate text-[10px] text-primary">Deploy your own →</p>
+        </div>
+      </a>
+    );
+  }
   // Anonymous viewer on a public dashboard — offer an admin sign-in entry point.
   if (!auth.authenticated) {
     return (
@@ -128,6 +147,7 @@ function UserChip() {
 export function AppLayout() {
   const [search, setSearch] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const auth = useAuth();
   const { data: summary } = useSummary();
   const brandName = summary?.brand?.name;
 
@@ -194,6 +214,26 @@ export function AppLayout() {
 
         <main className="flex-1 px-4 py-6 lg:px-6 lg:py-8">
           <div className="mx-auto w-full max-w-7xl animate-fade-in">
+            {auth.demoMode && (
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/25 bg-primary/5 px-4 py-2.5 text-sm">
+                <div className="flex items-center gap-2 text-foreground">
+                  <Badge variant="default" className="px-1.5 py-0 text-[10px] uppercase tracking-wide">
+                    Demo
+                  </Badge>
+                  <span className="text-muted-foreground">
+                    Interactive read-only dashboard with sample 90-day uptime &amp; SSL data.
+                  </span>
+                </div>
+                <a
+                  href="https://cybersma.site/portal.html"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+                >
+                  Deploy your own Pulse <ExternalLink className="size-3.5" />
+                </a>
+              </div>
+            )}
             <Outlet context={{ search } satisfies LayoutContext} />
           </div>
         </main>

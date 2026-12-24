@@ -4,7 +4,11 @@ vi.mock("cloudflare:sockets", () => ({
   connect: vi.fn(),
 }));
 
-import worker, { isStatusDomainRequest, resolveRequestWorkspace } from "../src/index.js";
+import worker, {
+  isDemoDomainRequest,
+  isStatusDomainRequest,
+  resolveRequestWorkspace,
+} from "../src/index.js";
 import type { Env } from "../src/env.js";
 
 function createMockD1() {
@@ -83,6 +87,8 @@ function makeEnv(db: D1Database, extra: Partial<Env> = {}): Env {
     PULSE_SESSION_SECRET: "status-domain-test-secret",
     PULSE_STATUS_HOSTNAME: "status.cybersma.site",
     PULSE_STATUS_WORKSPACE_ID: "cybersma-status",
+    PULSE_DEMO_HOSTNAME: "pulse-demo.cybersma.site",
+    PULSE_DEMO_WORKSPACE_ID: "cybersma-demo",
     ...extra,
   };
 }
@@ -105,10 +111,18 @@ describe("public status hostname resolution & edge caching", () => {
     expect(resolveRequestWorkspace(new Request("https://status.cybersma.site/"), null, env)).toEqual({
       workspaceId: "cybersma-status",
       statusDomainOnly: true,
+      demoMode: false,
+    });
+    expect(isDemoDomainRequest(new Request("https://pulse-demo.cybersma.site/"), env)).toBe(true);
+    expect(resolveRequestWorkspace(new Request("https://pulse-demo.cybersma.site/"), null, env)).toEqual({
+      workspaceId: "cybersma-demo",
+      statusDomainOnly: false,
+      demoMode: true,
     });
     expect(resolveRequestWorkspace(new Request("https://pulse-mkt.cybersma.site/"), null, env)).toEqual({
       workspaceId: "legacy",
       statusDomainOnly: false,
+      demoMode: false,
     });
   });
 
@@ -195,6 +209,71 @@ describe("public status hostname resolution & edge caching", () => {
     const sum2 = await worker.fetch(new Request("https://status.cybersma.site/data/summary.json"), env);
     expect(sum2.status).toBe(200);
     expect(sum2.headers.get("x-pulse-cache")).toBe("HIT");
+    expect(mock.getQueryCount()).toBe(0);
+  });
+
+  it("serves read-only demoMode on pulse-demo.cybersma.site and blocks /api config mutations", async () => {
+    const mock = createMockD1();
+    const { cache } = createMockCache();
+    (globalThis as unknown as { caches?: { default: Cache } }).caches = { default: cache };
+
+    mock.kv.set(
+      "cybersma-demo:blob:summary",
+      JSON.stringify({
+        generatedAt: "2026-12-24T00:00:00Z",
+        brand: { name: "CyberSMA Pulse Demo" },
+        overall: "operational",
+        totals: { sites: 1, up: 1, down: 0, degraded: 0, paused: 0, uptime: 1 },
+        groups: [],
+        sites: [
+          {
+            id: "demo-web",
+            name: "Demo Web",
+            type: "http",
+            public: true,
+            paused: false,
+            status: "up",
+            uptime24h: 1,
+            uptime7d: 1,
+            uptime30d: 1,
+            uptime90d: 1,
+            spark: [],
+          },
+        ],
+        incidents: [],
+      }),
+    );
+
+    const env = makeEnv(mock.db);
+
+    const me1 = await worker.fetch(new Request("https://pulse-demo.cybersma.site/auth/me"), env);
+    expect(me1.status).toBe(200);
+    expect(me1.headers.get("x-pulse-cache")).toBe("MISS");
+    const me = (await me1.json()) as Record<string, unknown>;
+    expect(me.demoMode).toBe(true);
+    expect(me.publicDashboard).toBe(true);
+    expect(me.publicStatusPage).toBe(true);
+    expect(me.statusDomainOnly).toBeUndefined();
+
+    const blocked = await worker.fetch(
+      new Request("https://pulse-demo.cybersma.site/api/monitors", { method: "POST" }),
+      env,
+    );
+    expect(blocked.status).toBe(403);
+
+    const health = await worker.fetch(new Request("https://pulse-demo.cybersma.site/api/health"), env);
+    expect(health.status).toBe(200);
+
+    const sum = await worker.fetch(new Request("https://pulse-demo.cybersma.site/data/summary.json"), env);
+    expect(sum.status).toBe(200);
+    expect(sum.headers.get("x-pulse-cache")).toBe("MISS");
+    const body = (await sum.json()) as { brand: { name: string }; sites: Array<{ id: string }> };
+    expect(body.brand.name).toBe("CyberSMA Pulse Demo");
+    expect(body.sites.map((s) => s.id)).toEqual(["demo-web"]);
+
+    mock.resetQueryCount();
+    const sumHit = await worker.fetch(new Request("https://pulse-demo.cybersma.site/data/summary.json"), env);
+    expect(sumHit.headers.get("x-pulse-cache")).toBe("HIT");
     expect(mock.getQueryCount()).toBe(0);
   });
 });

@@ -33,6 +33,10 @@ export interface Env {
   PULSE_STATUS_HOSTNAME?: string;
   /** Workspace ID served on PULSE_STATUS_HOSTNAME (defaults to "cybersma-status"). */
   PULSE_STATUS_WORKSPACE_ID?: string;
+  /** Optional comma-separated hostname(s) that serve a read-only public demo dashboard at `/`. */
+  PULSE_DEMO_HOSTNAME?: string;
+  /** Workspace ID served on PULSE_DEMO_HOSTNAME (defaults to "cybersma-demo"). */
+  PULSE_DEMO_WORKSPACE_ID?: string;
   /** Allow the embedded demo configuration only in an explicit local setup. */
   PULSE_ALLOW_LEGACY_CONFIG?: string;
   /**

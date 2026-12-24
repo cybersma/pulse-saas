@@ -30,6 +30,8 @@ export interface AuthMe {
   publicDashboard?: boolean;
   /** True when accessed from a dedicated public status hostname (e.g. status.cybersma.site). */
   statusDomainOnly?: boolean;
+  /** True when accessed from a dedicated read-only demo hostname (e.g. pulse-demo.cybersma.site). */
+  demoMode?: boolean;
 }
 
 export const ROLE_RANK: Record<Role, number> = {
@@ -194,6 +196,8 @@ export interface AuthContextValue {
   publicDashboard: boolean;
   /** True when accessed from a dedicated public status hostname (e.g. status.cybersma.site). */
   statusDomainOnly: boolean;
+  /** True when accessed from a dedicated read-only demo hostname (e.g. pulse-demo.cybersma.site). */
+  demoMode: boolean;
   /** True until the first `GET /auth/me` resolves. */
   loading: boolean;
   /** Legacy native-login hook retained for compatibility; Pulse UI uses SSO. */
@@ -208,6 +212,7 @@ export const AuthContext = createContext<AuthContextValue>({
   publicStatusPage: false,
   publicDashboard: false,
   statusDomainOnly: false,
+  demoMode: false,
   loading: true,
   login: async () => ({ ok: false, wrongPassword: false }),
   logout: async () => {},

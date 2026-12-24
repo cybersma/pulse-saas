@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/components/AuthProvider";
 import { ToastProvider } from "@/components/ToastProvider";
 import { AppLayout } from "@/components/AppLayout";
@@ -51,7 +51,7 @@ function PublicStatus() {
 }
 
 function AppRoutes() {
-  const { statusDomainOnly } = useAuth();
+  const { statusDomainOnly, demoMode } = useAuth();
 
   // Dedicated public status hostname (e.g. status.cybersma.site) serves the
   // standalone status page directly at `/` with no sidebar or login wall.
@@ -84,9 +84,13 @@ function AppRoutes() {
         <Route
           path="settings"
           element={
-            <RequireAuth>
-              <Settings />
-            </RequireAuth>
+            demoMode ? (
+              <Navigate to="/" replace />
+            ) : (
+              <RequireAuth>
+                <Settings />
+              </RequireAuth>
+            )
           }
         />
         <Route path="*" element={<NotFound />} />
