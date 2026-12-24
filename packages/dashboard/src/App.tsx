@@ -50,40 +50,58 @@ function PublicStatus() {
   return <Status />;
 }
 
+function AppRoutes() {
+  const { statusDomainOnly } = useAuth();
+
+  // Dedicated public status hostname (e.g. status.cybersma.site) serves the
+  // standalone status page directly at `/` with no sidebar or login wall.
+  if (statusDomainOnly) {
+    return (
+      <Routes>
+        <Route path="*" element={<PublicStatus />} />
+      </Routes>
+    );
+  }
+
+  return (
+    <Routes>
+      {/* Public status page — standalone minimal layout, no sidebar. */}
+      <Route path="/status" element={<PublicStatus />} />
+
+      {/* Dashboard shell. Read-only routes allow anonymous viewers when
+          `publicDashboard` is on; Settings always requires a login. */}
+      <Route
+        element={
+          <RequireAuth allowPublic>
+            <AppLayout />
+          </RequireAuth>
+        }
+      >
+        <Route index element={<Overview />} />
+        <Route path="sites" element={<Sites />} />
+        <Route path="sites/:id" element={<SiteDetail />} />
+        <Route path="incidents" element={<Incidents />} />
+        <Route
+          path="settings"
+          element={
+            <RequireAuth>
+              <Settings />
+            </RequireAuth>
+          }
+        />
+        <Route path="*" element={<NotFound />} />
+      </Route>
+    </Routes>
+  );
+}
+
 export default function App() {
   return (
     <AuthProvider>
       <ToastProvider>
         <BrowserRouter>
           <Suspense fallback={<RouteFallback />}>
-            <Routes>
-              {/* Public status page — standalone minimal layout, no sidebar. */}
-              <Route path="/status" element={<PublicStatus />} />
-
-              {/* Dashboard shell. Read-only routes allow anonymous viewers when
-                  `publicDashboard` is on; Settings always requires a login. */}
-              <Route
-                element={
-                  <RequireAuth allowPublic>
-                    <AppLayout />
-                  </RequireAuth>
-                }
-              >
-                <Route index element={<Overview />} />
-                <Route path="sites" element={<Sites />} />
-                <Route path="sites/:id" element={<SiteDetail />} />
-                <Route path="incidents" element={<Incidents />} />
-                <Route
-                  path="settings"
-                  element={
-                    <RequireAuth>
-                      <Settings />
-                    </RequireAuth>
-                  }
-                />
-                <Route path="*" element={<NotFound />} />
-              </Route>
-            </Routes>
+            <AppRoutes />
           </Suspense>
         </BrowserRouter>
       </ToastProvider>

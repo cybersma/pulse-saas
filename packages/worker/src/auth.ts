@@ -312,8 +312,17 @@ export function meBody(
   session: Session | null,
   publicStatusPage: boolean,
   publicDashboard = false,
+  statusDomainOnly = false,
 ): Record<string, unknown> {
-  if (!session) return { authenticated: false, canManageConfig: false, publicStatusPage, publicDashboard };
+  if (!session) {
+    return {
+      authenticated: false,
+      canManageConfig: false,
+      publicStatusPage,
+      publicDashboard,
+      ...(statusDomainOnly ? { statusDomainOnly: true } : {}),
+    };
+  }
   const scope =
     session.role === "SUPER_ADMIN" || session.role === "ADMIN"
       ? "all"
@@ -330,6 +339,7 @@ export function meBody(
     scope,
     publicStatusPage,
     publicDashboard,
+    ...(statusDomainOnly ? { statusDomainOnly: true } : {}),
   };
 }
 

@@ -115,6 +115,14 @@ export default function Status() {
     [data, publicSites],
   );
 
+  const recentIncidents = useMemo(
+    () =>
+      (data?.incidents ?? [])
+        .filter((i) => i.state === "resolved" && publicSites.some((s) => s.id === i.siteId))
+        .slice(0, 5),
+    [data, publicSites],
+  );
+
   const brand = data?.brand;
   const brandName = brand?.name?.trim() || "CyberSMA Pulse";
 
@@ -136,29 +144,31 @@ export default function Status() {
                 href={brand.website}
                 target="_blank"
                 rel="noreferrer"
-                className="hidden items-center gap-1 text-sm text-muted-foreground hover:text-primary sm:inline-flex"
+                className="inline-flex items-center gap-1 px-2 text-sm text-muted-foreground hover:text-primary"
               >
                 Website <ExternalLink className="size-3.5" />
               </a>
             )}
-            {auth.authenticated ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void auth.logout()}
-                className="text-muted-foreground"
-              >
-                <LogOut className="size-3.5" /> Sign out
-              </Button>
-            ) : (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setShowLogin(true)}
-                className="text-muted-foreground"
-              >
-                <LogIn className="size-3.5" /> Sign in
-              </Button>
+            {!auth.statusDomainOnly && (
+              auth.authenticated ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void auth.logout()}
+                  className="text-muted-foreground"
+                >
+                  <LogOut className="size-3.5" /> Sign out
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowLogin(true)}
+                  className="text-muted-foreground"
+                >
+                  <LogIn className="size-3.5" /> Sign in
+                </Button>
+              )
             )}
             <ThemeToggle />
           </div>
@@ -200,7 +210,7 @@ export default function Status() {
                     Active incidents
                   </h2>
                   {activeIncidents.map((inc) => (
-                    <IncidentRow key={inc.id} incident={inc} />
+                    <IncidentRow key={inc.id} incident={inc} hideSite={auth.statusDomainOnly} />
                   ))}
                 </section>
               )}
@@ -212,6 +222,18 @@ export default function Status() {
                 <section className="space-y-5">
                   {sections.map((s, i) => (
                     <GroupSection key={s.group?.id ?? `ungrouped-${i}`} group={s.group} sites={s.sites} />
+                  ))}
+                </section>
+              )}
+
+              {/* Recent resolved incidents */}
+              {recentIncidents.length > 0 && (
+                <section className="space-y-3">
+                  <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                    Recent incidents
+                  </h2>
+                  {recentIncidents.map((inc) => (
+                    <IncidentRow key={inc.id} incident={inc} hideSite={auth.statusDomainOnly} />
                   ))}
                 </section>
               )}

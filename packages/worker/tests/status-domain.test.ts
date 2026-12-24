@@ -1,0 +1,200 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("cloudflare:sockets", () => ({
+  connect: vi.fn(),
+}));
+
+import worker, { isStatusDomainRequest, resolveRequestWorkspace } from "../src/index.js";
+import type { Env } from "../src/env.js";
+
+function createMockD1() {
+  const kv = new Map<string, string>();
+  const settings = new Map<string, Record<string, unknown>>();
+  let queryCount = 0;
+
+  function makeStatement(sql: string, bindings: unknown[] = []) {
+    return {
+      bind(...args: unknown[]) {
+        return makeStatement(sql, args);
+      },
+      async first() {
+        queryCount += 1;
+        const q = sql.replace(/\s+/g, " ").trim();
+        if (q.includes("FROM pulse_workspace_settings")) {
+          return settings.get(String(bindings[0])) ?? null;
+        }
+        if (q.startsWith("SELECT v FROM kv WHERE k = ?")) {
+          const v = kv.get(String(bindings[0]));
+          return v !== undefined ? { v } : null;
+        }
+        return null;
+      },
+      async all() {
+        queryCount += 1;
+        return { results: [] };
+      },
+      async run() {
+        queryCount += 1;
+        return { success: true, meta: { changes: 0 } };
+      },
+    };
+  }
+
+  return {
+    db: {
+      prepare: (sql: string) => makeStatement(sql),
+      batch: async () => [],
+    } as unknown as D1Database,
+    kv,
+    settings,
+    getQueryCount: () => queryCount,
+    resetQueryCount: () => {
+      queryCount = 0;
+    },
+  };
+}
+
+function createMockCache() {
+  const store = new Map<string, Response>();
+  return {
+    store,
+    cache: {
+      async match(req: Request | string) {
+        const key = typeof req === "string" ? req : req.url;
+        const hit = store.get(key);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(req: Request | string, res: Response) {
+        const key = typeof req === "string" ? req : req.url;
+        store.set(key, res.clone());
+      },
+      async delete(req: Request | string) {
+        const key = typeof req === "string" ? req : req.url;
+        return store.delete(key);
+      },
+    } as unknown as Cache,
+  };
+}
+
+function makeEnv(db: D1Database, extra: Partial<Env> = {}): Env {
+  return {
+    DB: db,
+    ASSETS: { fetch: async () => new Response("spa") } as unknown as Fetcher,
+    PULSE_SESSION_SECRET: "status-domain-test-secret",
+    PULSE_STATUS_HOSTNAME: "status.cybersma.site",
+    PULSE_STATUS_WORKSPACE_ID: "cybersma-status",
+    ...extra,
+  };
+}
+
+afterEach(() => {
+  delete (globalThis as unknown as { caches?: unknown }).caches;
+});
+
+describe("public status hostname resolution & edge caching", () => {
+  it("matches configured status hostnames case-insensitively", () => {
+    const mock = createMockD1();
+    const env = makeEnv(mock.db, {
+      PULSE_STATUS_HOSTNAME: "status.cybersma.site, status2.cybersma.site",
+    });
+
+    expect(isStatusDomainRequest(new Request("https://STATUS.CYBERSMA.SITE/"), env)).toBe(true);
+    expect(isStatusDomainRequest(new Request("https://status2.cybersma.site/data/summary.json"), env)).toBe(true);
+    expect(isStatusDomainRequest(new Request("https://pulse-mkt.cybersma.site/"), env)).toBe(false);
+
+    expect(resolveRequestWorkspace(new Request("https://status.cybersma.site/"), null, env)).toEqual({
+      workspaceId: "cybersma-status",
+      statusDomainOnly: true,
+    });
+    expect(resolveRequestWorkspace(new Request("https://pulse-mkt.cybersma.site/"), null, env)).toEqual({
+      workspaceId: "legacy",
+      statusDomainOnly: false,
+    });
+  });
+
+  it("serves statusDomainOnly /auth/me and edge-caches public /data/summary.json", async () => {
+    const mock = createMockD1();
+    const { cache } = createMockCache();
+    (globalThis as unknown as { caches?: { default: Cache } }).caches = { default: cache };
+
+    mock.settings.set("cybersma-status", {
+      workspace_id: "cybersma-status",
+      brand_json: JSON.stringify({ name: "CyberSMA" }),
+      defaults_json: "{}",
+      groups_json: "[]",
+      access_json: JSON.stringify({ publicStatusPage: true, publicDashboard: false }),
+      updated_at: "2026-12-23T00:00:00Z",
+    });
+
+    mock.kv.set(
+      "cybersma-status:blob:summary",
+      JSON.stringify({
+        generatedAt: "2026-12-23T00:00:00Z",
+        brand: { name: "CyberSMA" },
+        overall: "operational",
+        totals: { sites: 2, up: 2, down: 0, degraded: 0, paused: 0, uptime: 1 },
+        groups: [],
+        sites: [
+          {
+            id: "portal",
+            name: "CyberSMA Portal",
+            type: "http",
+            public: true,
+            paused: false,
+            status: "up",
+            uptime24h: 1,
+            uptime7d: 1,
+            uptime30d: 1,
+            uptime90d: 1,
+            spark: [],
+          },
+          {
+            id: "internal-secret",
+            name: "Internal Only",
+            type: "http",
+            public: false,
+            paused: false,
+            status: "down",
+            uptime24h: 0,
+            uptime7d: 0,
+            uptime30d: 0,
+            uptime90d: 0,
+            spark: [],
+          },
+        ],
+        incidents: [],
+      }),
+    );
+
+    const env = makeEnv(mock.db);
+
+    // 1. /auth/me on status.cybersma.site → MISS then HIT with 0 D1 queries
+    const me1 = await worker.fetch(new Request("https://status.cybersma.site/auth/me"), env);
+    expect(me1.status).toBe(200);
+    expect(me1.headers.get("x-pulse-cache")).toBe("MISS");
+    const meBody = (await me1.json()) as Record<string, unknown>;
+    expect(meBody.statusDomainOnly).toBe(true);
+    expect(meBody.publicStatusPage).toBe(true);
+    expect(meBody.authenticated).toBe(false);
+
+    mock.resetQueryCount();
+    const me2 = await worker.fetch(new Request("https://status.cybersma.site/auth/me"), env);
+    expect(me2.headers.get("x-pulse-cache")).toBe("HIT");
+    expect(mock.getQueryCount()).toBe(0);
+
+    // 2. /data/summary.json on status.cybersma.site → filters private sites + caches
+    const sum1 = await worker.fetch(new Request("https://status.cybersma.site/data/summary.json"), env);
+    expect(sum1.status).toBe(200);
+    expect(sum1.headers.get("x-pulse-cache")).toBe("MISS");
+    expect(sum1.headers.get("cache-control")).toContain("s-maxage=60");
+    const summaryData = (await sum1.json()) as { sites: Array<{ id: string }>; overall: string };
+    expect(summaryData.sites.map((s) => s.id)).toEqual(["portal"]);
+    expect(summaryData.overall).toBe("operational");
+
+    mock.resetQueryCount();
+    const sum2 = await worker.fetch(new Request("https://status.cybersma.site/data/summary.json"), env);
+    expect(sum2.status).toBe(200);
+    expect(sum2.headers.get("x-pulse-cache")).toBe("HIT");
+    expect(mock.getQueryCount()).toBe(0);
+  });
+});

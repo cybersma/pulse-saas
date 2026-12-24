@@ -26,6 +26,7 @@ import {
   scopeFor,
   verifyPlatformSsoToken,
   type Scope,
+  type Session,
 } from "./auth.js";
 import { CONFIG } from "./config.js";
 import type { Env } from "./env.js";
@@ -44,15 +45,55 @@ import { getKv } from "./store.js";
 // fetch (/api + /data API + static assets)
 // ---------------------------------------------------------------------------
 
-function jsonResponse(body: unknown, status = 200): Response {
+const PUBLIC_DATA_CACHE_CONTROL = "public, max-age=30, s-maxage=60, stale-while-revalidate=120";
+
+function jsonResponse(body: unknown, status = 200, cacheControl = "no-store"): Response {
   return new Response(typeof body === "string" ? body : JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
+      "cache-control": cacheControl,
       "access-control-allow-origin": "*",
     },
   });
+}
+
+function getEdgeCache(): Cache | null {
+  try {
+    const storage = (globalThis as unknown as { caches?: { default?: Cache } }).caches;
+    return storage?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function isStatusDomainRequest(request: Request, env: Env): boolean {
+  const configured = env.PULSE_STATUS_HOSTNAME;
+  if (!configured) return false;
+  const host = new URL(request.url).hostname.toLowerCase();
+  return configured
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean)
+    .includes(host);
+}
+
+export function resolveRequestWorkspace(
+  request: Request,
+  session: Session | null,
+  env: Env,
+): { workspaceId: string; statusDomainOnly: boolean } {
+  if (isStatusDomainRequest(request, env)) {
+    const workspaceId =
+      env.PULSE_STATUS_WORKSPACE_ID?.trim() ||
+      env.CYBERSMA_WORKSPACE_ID?.trim() ||
+      "cybersma-status";
+    return { workspaceId, statusDomainOnly: true };
+  }
+  return {
+    workspaceId: session?.workspaceId || env.CYBERSMA_WORKSPACE_ID || "legacy",
+    statusDomainOnly: false,
+  };
 }
 
 function healthResponse(): Response {
@@ -85,8 +126,10 @@ async function serveData(
   env: Env,
   workspaceId: string,
   scope: Scope,
+  publicCacheable = false,
 ): Promise<Response | null> {
   const db = env.DB;
+  const cc = publicCacheable ? PUBLIC_DATA_CACHE_CONTROL : "no-store";
   const summary = await getKv<Summary>(db, workspaceId, "blob:summary");
 
   if (path === "/data/summary.json") {
@@ -101,15 +144,15 @@ async function serveData(
         sites: [],
         incidents: [],
       };
-      return jsonResponse(empty);
+      return jsonResponse(empty, 200, cc);
     }
-    return jsonResponse(filterSummary(summary, scope));
+    return jsonResponse(filterSummary(summary, scope), 200, cc);
   }
 
   if (path === "/data/incidents.json") {
     const incidents = (await getKv<Incident[]>(db, workspaceId, "blob:incidents")) ?? [];
-    if (!summary) return jsonResponse(scope === "all" ? incidents : []);
-    return jsonResponse(filterIncidents(incidents, summary, scope));
+    if (!summary) return jsonResponse(scope === "all" ? incidents : [], 200, cc);
+    return jsonResponse(filterIncidents(incidents, summary, scope), 200, cc);
   }
 
   const historyMatch = /^\/data\/history\/([^/]+)\.json$/.exec(path);
@@ -120,10 +163,10 @@ async function serveData(
     }
     // Prefer unified single-row monitor blob; fall back to legacy `blob:history:<id>`.
     const unified = await getKv<MonitorDataBlob>(db, workspaceId, monitorBlobKey(id));
-    if (unified?.history) return jsonResponse(unified.history);
+    if (unified?.history) return jsonResponse(unified.history, 200, cc);
     const legacy = await getKv<SiteHistory>(db, workspaceId, `blob:history:${id}`);
-    if (legacy) return jsonResponse(legacy);
-    return jsonResponse({ id, points: [], daily: [] });
+    if (legacy) return jsonResponse(legacy, 200, cc);
+    return jsonResponse({ id, points: [], daily: [] }, 200, cc);
   }
 
   if (path === "/data/permissions.json") {
@@ -158,16 +201,54 @@ export default {
     }
   },
 
-  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
 
     // --- auth endpoints ---
     if (path === "/auth/me") {
       const session = await getSession(request, env);
-      const workspaceId = session?.workspaceId || env.CYBERSMA_WORKSPACE_ID || "legacy";
+      const { workspaceId, statusDomainOnly } = resolveRequestWorkspace(request, session, env);
+      const effectiveSession = statusDomainOnly ? null : session;
+
+      // Edge-cache /auth/me on dedicated public status hostnames to avoid D1 reads under traffic spikes.
+      const cache = statusDomainOnly && request.method === "GET" ? getEdgeCache() : null;
+      const cacheKey = cache
+        ? new Request(`https://pulse-public-cache.internal/${encodeURIComponent(workspaceId)}/auth/me`, {
+            method: "GET",
+          })
+        : null;
+      if (cache && cacheKey) {
+        const hit = await cache.match(cacheKey);
+        if (hit) {
+          const cached = new Response(hit.body, hit);
+          cached.headers.set("x-pulse-cache", "HIT");
+          return cached;
+        }
+      }
+
       const access = await resolveWorkspaceAccess(env, workspaceId);
-      return jsonAuth(meBody(session, access.publicStatusPage, access.publicDashboard));
+      const body = meBody(
+        effectiveSession,
+        access.publicStatusPage,
+        statusDomainOnly ? false : access.publicDashboard,
+        statusDomainOnly,
+      );
+      if (cache && cacheKey) {
+        const res = new Response(JSON.stringify(body), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": PUBLIC_DATA_CACHE_CONTROL,
+            "x-pulse-cache": "MISS",
+          },
+        });
+        const putPromise = cache.put(cacheKey, res.clone());
+        if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+        else await putPromise;
+        return res;
+      }
+      return jsonAuth(body);
     }
     if (path === "/auth/login") {
       if (request.method !== "POST") return jsonAuth({ error: "method not allowed" }, 405);
@@ -280,14 +361,43 @@ export default {
         });
       }
       const session = await getSession(request, env);
-      const workspaceId = session?.workspaceId || env.CYBERSMA_WORKSPACE_ID || "legacy";
+      const { workspaceId, statusDomainOnly } = resolveRequestWorkspace(request, session, env);
+      const effectiveSession = statusDomainOnly ? null : session;
+      const isAnonGet = !effectiveSession && request.method === "GET";
+
+      const cache = isAnonGet ? getEdgeCache() : null;
+      const cacheKey = cache
+        ? new Request(`https://pulse-public-cache.internal/${encodeURIComponent(workspaceId)}${path}`, {
+            method: "GET",
+          })
+        : null;
+      if (cache && cacheKey) {
+        const hit = await cache.match(cacheKey);
+        if (hit) {
+          const cached = new Response(hit.body, hit);
+          cached.headers.set("x-pulse-cache", "HIT");
+          return cached;
+        }
+      }
+
       const access = await resolveWorkspaceAccess(env, workspaceId);
-      if (!session && !access.publicStatusPage && !access.publicDashboard) {
+      if (!effectiveSession && !access.publicStatusPage && !access.publicDashboard) {
         return jsonResponse({ error: "unauthorized" }, 401);
       }
-      const scope = scopeFor(session, access);
-      const res = await serveData(path, env, workspaceId, scope);
-      if (res) return res;
+      const scope = scopeFor(effectiveSession, access);
+      const publicCacheable = isAnonGet && scope === "public";
+      const res = await serveData(path, env, workspaceId, scope, publicCacheable);
+      if (res) {
+        if (cache && cacheKey && publicCacheable && res.status === 200) {
+          const out = new Response(res.body, res);
+          out.headers.set("x-pulse-cache", "MISS");
+          const putPromise = cache.put(cacheKey, out.clone());
+          if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+          else await putPromise;
+          return out;
+        }
+        return res;
+      }
       return jsonResponse({ error: "not found" }, 404);
     }
 

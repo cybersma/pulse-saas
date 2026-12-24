@@ -56,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       scope: me.scope,
       publicStatusPage: me.publicStatusPage,
       publicDashboard: me.publicDashboard ?? false,
+      statusDomainOnly: me.statusDomainOnly ?? false,
       loading,
       login,
       logout,

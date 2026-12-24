@@ -29,6 +29,10 @@ export interface Env {
   PORTAL_SERVICE_TOKEN?: string;
   /** Optional deployment workspace guard for a dedicated Pulse hostname. */
   CYBERSMA_WORKSPACE_ID?: string;
+  /** Optional comma-separated hostname(s) that serve a standalone public status page at `/`. */
+  PULSE_STATUS_HOSTNAME?: string;
+  /** Workspace ID served on PULSE_STATUS_HOSTNAME (defaults to "cybersma-status"). */
+  PULSE_STATUS_WORKSPACE_ID?: string;
   /** Allow the embedded demo configuration only in an explicit local setup. */
   PULSE_ALLOW_LEGACY_CONFIG?: string;
   /**
