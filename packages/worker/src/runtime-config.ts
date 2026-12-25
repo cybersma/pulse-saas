@@ -77,7 +77,7 @@ export function configEncryptionKey(env: Env): string {
 
 export function workspaceMonitorLimit(env: Env): number | null {
   const raw = env.PULSE_MAX_MONITORS;
-  if (!raw) return 10;
+  if (!raw) return 20;
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
 }

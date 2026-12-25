@@ -73,7 +73,7 @@ run_worker_first = ["/api/*", "/__*", "/data/*", "/auth/*"]
 # probes. Defaults to 6h in code when unset.
 [vars]
 SSL_REFRESH_HOURS = "6"
-PULSE_MAX_MONITORS = "10"
+PULSE_MAX_MONITORS = "20"
 PULSE_MAX_HISTORY_POINTS = "288"
 PULSE_SUBREQUEST_BUDGET = "40"
 PULSE_MAX_RETRIES = "1"

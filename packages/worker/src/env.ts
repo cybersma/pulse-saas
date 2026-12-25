@@ -12,7 +12,7 @@ export interface Env {
   BLIP_SESSION_SECRET?: string;
   /** Dedicated encryption key for workspace channel secrets in D1. */
   PULSE_CONFIG_ENCRYPTION_KEY?: string;
-  /** Optional monitor quota per workspace (defaults to 10 when unset). */
+  /** Optional monitor quota per workspace (defaults to 20 when unset). */
   PULSE_MAX_MONITORS?: string;
   /** Cap raw history points kept per monitor (defaults to 288 = 24h @ 5 min for Free Plan). */
   PULSE_MAX_HISTORY_POINTS?: string;

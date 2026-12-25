@@ -305,12 +305,12 @@ describe("config API (RBAC, monitors, settings, channels)", () => {
     expect(JSON.parse(kv.get("ws-1:blob:summary")!).sites).toHaveLength(1);
   });
 
-  it("enforces default limit of 10 monitors per workspace when PULSE_MAX_MONITORS is unset", async () => {
+  it("enforces default limit of 20 monitors per workspace when PULSE_MAX_MONITORS is unset", async () => {
     const { db } = createMockD1();
     const env = makeEnv(db, { PULSE_MAX_MONITORS: undefined });
     const adminCookie = await sessionCookieFor(env, "owner", "ws-limit");
 
-    for (let i = 1; i <= 10; i++) {
+    for (let i = 1; i <= 20; i++) {
       const res = await handleConfigApi(
         new Request("https://pulse.test/api/monitors", {
           method: "POST",
@@ -325,20 +325,20 @@ describe("config API (RBAC, monitors, settings, channels)", () => {
       expect(res?.status).toBe(201);
     }
 
-    const eleventh = await handleConfigApi(
+    const twentyFirst = await handleConfigApi(
       new Request("https://pulse.test/api/monitors", {
         method: "POST",
         headers: { cookie: adminCookie, "content-type": "application/json" },
         body: JSON.stringify({
-          config: { name: "Target 11", url: "https://s11.example.com", paused: true },
+          config: { name: "Target 21", url: "https://s21.example.com", paused: true },
         }),
       }),
       "/api/monitors",
       env,
     );
-    expect(eleventh?.status).toBe(403);
-    const body = (await eleventh!.json()) as { error: string };
-    expect(body.error).toContain("10/10");
+    expect(twentyFirst?.status).toBe(403);
+    const body = (await twentyFirst!.json()) as { error: string };
+    expect(body.error).toContain("20/20");
   });
 
   it("persists workspace settings and encrypted channels without leaking plaintext secrets", async () => {
