@@ -28,9 +28,9 @@ export interface AuthMe {
   publicStatusPage: boolean;
   /** Anonymous viewers may see the full read-only dashboard (public sites). */
   publicDashboard?: boolean;
-  /** True when accessed from a dedicated public status hostname (e.g. status.cybersma.site). */
+  /** True when accessed from a dedicated public status hostname (e.g. status.cybersma.org). */
   statusDomainOnly?: boolean;
-  /** True when accessed from a dedicated read-only demo hostname (e.g. pulse-demo.cybersma.site). */
+  /** True when accessed from a dedicated read-only demo hostname (e.g. pulse-demo.cybersma.org). */
   demoMode?: boolean;
 }
 
@@ -194,9 +194,9 @@ export interface AuthContextValue {
   publicStatusPage: boolean;
   /** Anonymous viewers may see the full read-only dashboard (public sites). */
   publicDashboard: boolean;
-  /** True when accessed from a dedicated public status hostname (e.g. status.cybersma.site). */
+  /** True when accessed from a dedicated public status hostname (e.g. status.cybersma.org). */
   statusDomainOnly: boolean;
-  /** True when accessed from a dedicated read-only demo hostname (e.g. pulse-demo.cybersma.site). */
+  /** True when accessed from a dedicated read-only demo hostname (e.g. pulse-demo.cybersma.org). */
   demoMode: boolean;
   /** True until the first `GET /auth/me` resolves. */
   loading: boolean;

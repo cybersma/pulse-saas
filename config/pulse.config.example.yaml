@@ -5,7 +5,7 @@ brand:
   name: CyberSMA Pulse
   tagline: Theo dõi uptime, API và dịch vụ của workspace.
   primaryColor: "#1a73e8"
-  website: https://cybersma.site
+  website: https://cybersma.org
 defaults:
   timeoutMs: 10000
   retries: 2
@@ -13,12 +13,12 @@ defaults:
   maxHistoryPoints: 2016
   sslWarnDays: 30
   domainWarnDays: [30, 15, 7]
-  userAgent: "CyberSMA-Pulse/0.1 (+https://cybersma.site)"
+  userAgent: "CyberSMA-Pulse/0.1 (+https://cybersma.org)"
 groups: []
 sites:
   - id: cybersma-platform
     name: CyberSMA Platform
-    url: https://cybersma.site/api/health
+    url: https://cybersma.org/api/health
     public: true
     expectedStatus: 200
 access:

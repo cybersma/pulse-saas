@@ -400,7 +400,7 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
       type: "up",
       siteId: "pulse-test",
       siteName: "CyberSMA Pulse Test Alert",
-      url: "https://cybersma.site",
+      url: "https://cybersma.org",
       status: "up",
       detail: "Test notification triggered from Pulse Settings",
       at: iso(Date.now()),

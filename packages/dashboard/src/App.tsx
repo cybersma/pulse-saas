@@ -53,7 +53,7 @@ function PublicStatus() {
 function AppRoutes() {
   const { statusDomainOnly, demoMode } = useAuth();
 
-  // Dedicated public status hostname (e.g. status.cybersma.site) serves the
+  // Dedicated public status hostname (e.g. status.cybersma.org) serves the
   // standalone status page directly at `/` with no sidebar or login wall.
   if (statusDomainOnly) {
     return (

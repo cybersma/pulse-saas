@@ -251,7 +251,7 @@ export default function Status() {
           <span className="inline-flex items-center gap-1.5">
             Powered by{" "}
             <a
-              href="https://cybersma.site"
+              href="https://cybersma.org"
               className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary"
             >
               <Heart className="size-3.5 fill-primary text-primary" /> CyberSMA Pulse
