@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   destroyPulseWorkspaceData,
   exportPulseWorkspaceSnapshot,
+  getPulseWorkspaceSummary,
   restorePulseWorkspaceSnapshot,
 } from "../src/portal-lifecycle.js";
 
@@ -28,7 +29,19 @@ function createMockPulseDb() {
         async all<T>() {
           const ws = String(args[0]);
           if (sql.includes("FROM pulse_monitor_configs")) {
+            if (sql.includes("COUNT(*)")) {
+              return { results: [{ count: monitors.filter((r) => r.workspace_id === ws).length }] as T[] };
+            }
             return { results: monitors.filter((r) => r.workspace_id === ws) as T[] };
+          }
+          if (sql.includes("FROM kv WHERE k IN")) {
+            const matched: Array<{ k: string; v: string }> = [];
+            for (const key of args) {
+              const k = String(key);
+              const v = kv.get(k);
+              if (v !== undefined) matched.push({ k, v });
+            }
+            return { results: matched as T[] };
           }
           if (sql.includes("FROM pulse_workspace_settings")) {
             return { results: settings.filter((r) => r.workspace_id === ws) as T[] };
@@ -161,5 +174,55 @@ describe("pulse portal snapshot/destroy/restore", () => {
     expect(db.monitors).toHaveLength(2);
     expect(db.settings).toHaveLength(1);
     expect(db.channels).toHaveLength(1);
+  });
+
+  it("summarizes live monitors and open incidents from kv blobs with config fallback", async () => {
+    const db = createMockPulseDb();
+    db.monitors.push(
+      { workspace_id: "ws-live", deployment_id: "d1", monitor_id: "m1", config_json: "{}", enabled: 1, created_at: "t", updated_at: "t" },
+      { workspace_id: "ws-live", deployment_id: "d1", monitor_id: "m2", config_json: "{}", enabled: 1, created_at: "t", updated_at: "t" },
+    );
+
+    // Fallback when blob:summary does not exist yet.
+    const initial = await getPulseWorkspaceSummary(db as unknown as D1Database, "ws-live");
+    expect(initial).toEqual({
+      workspaceId: "ws-live",
+      total: 2,
+      up: 0,
+      degraded: 0,
+      down: 0,
+      paused: 0,
+      unknown: 2,
+      openIncidents: 0,
+      lastCheckedAt: null,
+    });
+
+    db.kv.set(
+      "ws-live:blob:summary",
+      JSON.stringify({
+        generatedAt: "2026-12-25T05:00:00.000Z",
+        totals: { sites: 2, up: 1, degraded: 0, down: 1, paused: 0, uptime: 0.5 },
+        incidents: [],
+      }),
+    );
+    db.kv.set(
+      "ws-live:blob:incidents",
+      JSON.stringify([
+        { id: "i1", state: "open" },
+        { id: "i2", state: "resolved" },
+      ]),
+    );
+    const live = await getPulseWorkspaceSummary(db as unknown as D1Database, "ws-live");
+    expect(live).toEqual({
+      workspaceId: "ws-live",
+      total: 2,
+      up: 1,
+      degraded: 0,
+      down: 1,
+      paused: 0,
+      unknown: 0,
+      openIncidents: 1,
+      lastCheckedAt: Math.floor(Date.parse("2026-12-25T05:00:00.000Z") / 1000),
+    });
   });
 });

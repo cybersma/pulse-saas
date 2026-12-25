@@ -35,6 +35,7 @@ import {
   PulseLifecycleError,
   destroyPulseWorkspaceData,
   exportPulseWorkspaceSnapshot,
+  getPulseWorkspaceSummary,
   restorePulseWorkspaceSnapshot,
 } from "./portal-lifecycle.js";
 import {
@@ -333,6 +334,18 @@ export default {
         return jsonResponse({ error: "Portal service is not authenticated" }, 401);
       }
       return healthResponse();
+    }
+    if (path === "/api/integrations/portal/summary" && request.method === "GET") {
+      if (!isPortalServiceAuthorized(request, env)) {
+        return jsonResponse({ error: "Portal service is not authenticated" }, 401);
+      }
+      try {
+        const result = await getPulseWorkspaceSummary(env.DB, url.searchParams.get("workspaceId"));
+        return jsonResponse({ ok: true, status: "ok", product: "website-monitoring", ...result });
+      } catch (err) {
+        const status = err instanceof PulseLifecycleError ? err.statusCode : 400;
+        return jsonResponse({ error: (err as Error).message || "Summary failed" }, status);
+      }
     }
     if (path === "/api/integrations/portal/snapshot" && request.method === "POST") {
       if (!isPortalServiceAuthorized(request, env)) {

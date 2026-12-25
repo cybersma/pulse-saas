@@ -1,3 +1,5 @@
+import type { Incident, Summary } from "@blip/shared";
+
 const NON_DESTRUCTIBLE_WORKSPACES = new Set([
   "",
   "legacy",
@@ -240,5 +242,83 @@ export async function restorePulseWorkspaceSnapshot(
       settings: settings.length,
       channels: channels.filter((c) => Boolean(c.channel_id)).length,
     },
+  };
+}
+
+function parseJsonSafe<T>(raw: string | undefined | null): T | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function getPulseWorkspaceSummary(
+  db: D1Database,
+  rawWorkspaceId: unknown,
+): Promise<{
+  workspaceId: string;
+  total: number;
+  up: number;
+  degraded: number;
+  down: number;
+  paused: number;
+  unknown: number;
+  openIncidents: number;
+  lastCheckedAt: number | null;
+}> {
+  const workspaceId = typeof rawWorkspaceId === "string" ? rawWorkspaceId.trim() : "";
+  if (!workspaceId) {
+    throw new PulseLifecycleError("Thiếu workspaceId hợp lệ", 400);
+  }
+  const summaryKey = `${workspaceId}:blob:summary`;
+  const incidentsKey = `${workspaceId}:blob:incidents`;
+
+  const [kvRows, configRows] = await Promise.all([
+    safeAll<{ k: string; v: string }>(
+      db,
+      "SELECT k, v FROM kv WHERE k IN (?, ?)",
+      [summaryKey, incidentsKey],
+    ),
+    safeAll<{ count: number }>(
+      db,
+      "SELECT COUNT(*) AS count FROM pulse_monitor_configs WHERE workspace_id = ?",
+      [workspaceId],
+    ),
+  ]);
+
+  const kvMap = new Map(kvRows.map((row) => [row.k, row.v]));
+  const summary = parseJsonSafe<Summary>(kvMap.get(summaryKey));
+  const incidents = parseJsonSafe<Incident[]>(kvMap.get(incidentsKey));
+  const configTotal = Number(configRows[0]?.count || 0);
+
+  const up = Number(summary?.totals?.up || 0);
+  const degraded = Number(summary?.totals?.degraded || 0);
+  const down = Number(summary?.totals?.down || 0);
+  const paused = Number(summary?.totals?.paused || 0);
+  const summaryTotal = Number(summary?.totals?.sites || 0);
+  const total = Math.max(configTotal, summaryTotal);
+  const unknown = Math.max(0, total - (up + degraded + down + paused));
+
+  const incidentList = Array.isArray(incidents)
+    ? incidents
+    : Array.isArray(summary?.incidents)
+      ? summary.incidents
+      : [];
+  const openIncidents = incidentList.filter((item) => item?.state === "open").length;
+  const parsedTime = summary?.generatedAt ? Date.parse(summary.generatedAt) : Number.NaN;
+  const lastCheckedAt = Number.isFinite(parsedTime) ? Math.floor(parsedTime / 1000) : null;
+
+  return {
+    workspaceId,
+    total,
+    up,
+    degraded,
+    down,
+    paused,
+    unknown,
+    openIncidents,
+    lastCheckedAt,
   };
 }
