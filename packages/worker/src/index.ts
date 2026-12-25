@@ -32,6 +32,12 @@ import { CONFIG } from "./config.js";
 import type { Env } from "./env.js";
 import { sharedPulseUsageBuffer } from "./usage-reporter.js";
 import {
+  PulseLifecycleError,
+  destroyPulseWorkspaceData,
+  exportPulseWorkspaceSnapshot,
+  restorePulseWorkspaceSnapshot,
+} from "./portal-lifecycle.js";
+import {
   monitorBlobKey,
   runChecksBatch,
   type MonitorDataBlob,
@@ -327,6 +333,48 @@ export default {
         return jsonResponse({ error: "Portal service is not authenticated" }, 401);
       }
       return healthResponse();
+    }
+    if (path === "/api/integrations/portal/snapshot" && request.method === "POST") {
+      if (!isPortalServiceAuthorized(request, env)) {
+        return jsonResponse({ error: "Portal service is not authenticated" }, 401);
+      }
+      try {
+        const body = (await request.json().catch(() => ({}))) as { workspaceId?: unknown };
+        const result = await exportPulseWorkspaceSnapshot(env.DB, body.workspaceId);
+        return jsonResponse({ ok: true, status: "ok", product: "website-monitoring", ...result });
+      } catch (err) {
+        const status = err instanceof PulseLifecycleError ? err.statusCode : 400;
+        return jsonResponse({ error: (err as Error).message || "Snapshot failed" }, status);
+      }
+    }
+    if (path === "/api/integrations/portal/destroy" && request.method === "POST") {
+      if (!isPortalServiceAuthorized(request, env)) {
+        return jsonResponse({ error: "Portal service is not authenticated" }, 401);
+      }
+      try {
+        const body = (await request.json().catch(() => ({}))) as { workspaceId?: unknown };
+        const result = await destroyPulseWorkspaceData(env.DB, body.workspaceId);
+        return jsonResponse({ ok: true, status: "ok", product: "website-monitoring", deleted: true, ...result });
+      } catch (err) {
+        const status = err instanceof PulseLifecycleError ? err.statusCode : 400;
+        return jsonResponse({ error: (err as Error).message || "Destroy failed" }, status);
+      }
+    }
+    if (path === "/api/integrations/portal/restore" && request.method === "POST") {
+      if (!isPortalServiceAuthorized(request, env)) {
+        return jsonResponse({ error: "Portal service is not authenticated" }, 401);
+      }
+      try {
+        const body = (await request.json().catch(() => ({}))) as { workspaceId?: unknown; snapshot?: unknown };
+        if (!body.snapshot) {
+          return jsonResponse({ error: "Thiếu dữ liệu snapshot hợp lệ" }, 400);
+        }
+        const result = await restorePulseWorkspaceSnapshot(env.DB, body.workspaceId, body.snapshot);
+        return jsonResponse({ ok: true, status: "ok", product: "website-monitoring", restored: true, ...result });
+      } catch (err) {
+        const status = err instanceof PulseLifecycleError ? err.statusCode : 400;
+        return jsonResponse({ error: (err as Error).message || "Restore failed" }, status);
+      }
     }
 
     // --- internal sharded scheduler endpoints (for Free Plan per-workspace triggers) ---
