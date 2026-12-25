@@ -26,6 +26,8 @@ export interface Env {
   PLATFORM_SSO_START_URL?: string;
   PLATFORM_SSO_VERIFY_URL?: string;
   PLATFORM_SSO_SERVICE_TOKEN?: string;
+  PLATFORM_USAGE_INGEST_URL?: string;
+  PORTAL_USAGE_INGEST_TOKEN?: string;
   PORTAL_SERVICE_TOKEN?: string;
   /** Optional deployment workspace guard for a dedicated Pulse hostname. */
   CYBERSMA_WORKSPACE_ID?: string;

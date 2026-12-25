@@ -31,6 +31,7 @@ import {
 import { CONFIG } from "./config.js";
 import type { ResolvedSite } from "./config-types.js";
 import type { Env } from "./env.js";
+import { reportWorkspaceUsageImmediate, sharedPulseUsageBuffer } from "./usage-reporter.js";
 import { reconcile, type SiteResult } from "./incidents.js";
 import {
   appendHistory,
@@ -590,11 +591,22 @@ export async function runChecksBatch(
   const budget = subrequestBudgetFor(env);
 
   if (targetWorkspaceId) {
+    if (sharedPulseUsageBuffer.isBlocked(targetWorkspaceId)) {
+      return { workspacesChecked: [], sitesChecked: 0, skippedWorkspaces: [targetWorkspaceId] };
+    }
     const runtime = await loadWorkspaceRuntime(env.DB, targetWorkspaceId, encKey);
     if (runtime.config.sites.length === 0) {
       return { workspacesChecked: [], sitesChecked: 0, skippedWorkspaces: [] };
     }
     const stats = await runChecksForWorkspace(env, runtime, now, budget);
+    if (stats.sitesChecked > 0) {
+      await reportWorkspaceUsageImmediate(env, targetWorkspaceId, {
+        requests: Math.max(1, stats.subrequestsUsed),
+        cpuMs: stats.sitesChecked * 50,
+        d1ReadRows: stats.sitesChecked * 2,
+        d1WriteRows: stats.sitesChecked + 2,
+      });
+    }
     return {
       workspacesChecked: [targetWorkspaceId],
       sitesChecked: stats.sitesChecked,
@@ -648,7 +660,7 @@ export async function runChecksBatch(
 
   for (const wsId of orderedIds) {
     // Keep headroom so we never trip Cloudflare's 50-subrequest Free Plan cap.
-    if (remainingSubrequests <= 0) {
+    if (remainingSubrequests <= 0 || sharedPulseUsageBuffer.isBlocked(wsId)) {
       skippedWorkspaces.push(wsId);
       continue;
     }
@@ -656,6 +668,14 @@ export async function runChecksBatch(
     if (runtime.config.sites.length === 0) continue;
     const stats = await runChecksForWorkspace(env, runtime, now, remainingSubrequests);
     remainingSubrequests -= stats.subrequestsUsed;
+    if (stats.sitesChecked > 0) {
+      await reportWorkspaceUsageImmediate(env, wsId, {
+        requests: Math.max(1, stats.subrequestsUsed),
+        cpuMs: stats.sitesChecked * 50,
+        d1ReadRows: stats.sitesChecked * 2,
+        d1WriteRows: stats.sitesChecked + 2,
+      });
+    }
     workspacesChecked.push(wsId);
     sitesChecked += stats.sitesChecked;
   }

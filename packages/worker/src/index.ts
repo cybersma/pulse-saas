@@ -30,6 +30,7 @@ import {
 } from "./auth.js";
 import { CONFIG } from "./config.js";
 import type { Env } from "./env.js";
+import { sharedPulseUsageBuffer } from "./usage-reporter.js";
 import {
   monitorBlobKey,
   runChecksBatch,
@@ -360,8 +361,36 @@ export default {
       if (isStatusDomainRequest(request, env) || isDemoDomainRequest(request, env)) {
         return jsonResponse({ error: "read-only public hostname" }, 403);
       }
+      const isMutating = request.method !== "GET" && request.method !== "HEAD";
+      if (isMutating) {
+        const preSession = await getSession(request, env).catch(() => null);
+        if (preSession?.workspaceId && sharedPulseUsageBuffer.isBlocked(preSession.workspaceId)) {
+          return jsonResponse(
+            {
+              error: "Workspace đã chạm 100% hạn mức tài nguyên. Bật x2 hạn mức hôm nay trong CyberSMA Portal để tiếp tục.",
+              errorCode: "WORKSPACE_QUOTA_EXCEEDED",
+            },
+            429,
+          );
+        }
+      }
+      const startMs = Date.now();
       const apiRes = await handleConfigApi(request, path, env);
-      if (apiRes) return apiRes;
+      if (apiRes) {
+        const session = await getSession(request, env).catch(() => null);
+        if (session?.workspaceId) {
+          sharedPulseUsageBuffer.record(session.workspaceId, {
+            requests: 1,
+            cpuMs: Math.max(1, Date.now() - startMs),
+            d1ReadRows: 1,
+            d1WriteRows: request.method === "GET" || request.method === "HEAD" ? 0 : 2,
+          });
+          const flushPromise = sharedPulseUsageBuffer.maybeFlush(env);
+          if (ctx?.waitUntil) ctx.waitUntil(flushPromise);
+          else flushPromise.catch(() => {});
+        }
+        return apiRes;
+      }
       return jsonResponse({ error: "not found" }, 404);
     }
 
@@ -403,8 +432,20 @@ export default {
       }
       const scope = scopeFor(effectiveSession, access);
       const publicCacheable = isAnonGet && scope === "public";
+      const dataStartMs = Date.now();
       const res = await serveData(path, env, workspaceId, scope, publicCacheable);
       if (res) {
+        if (!demoMode) {
+          sharedPulseUsageBuffer.record(workspaceId, {
+            requests: 1,
+            cpuMs: Math.max(1, Date.now() - dataStartMs),
+            d1ReadRows: 1,
+            d1WriteRows: 0,
+          });
+          const flushPromise = sharedPulseUsageBuffer.maybeFlush(env);
+          if (ctx?.waitUntil) ctx.waitUntil(flushPromise);
+          else flushPromise.catch(() => {});
+        }
         if (cache && cacheKey && publicCacheable && res.status === 200) {
           const out = new Response(res.body, res);
           out.headers.set("x-pulse-cache", "MISS");
