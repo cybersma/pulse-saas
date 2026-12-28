@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env.js";
 import {
   WorkspaceUsageBuffer,
+  ensureWorkspaceQuotaAllowed,
   isTrackableWorkspaceId,
   reportWorkspaceUsageImmediate,
   resolveUsageIngestConfig,
+  resolveUsageStatusUrl,
   sharedPulseUsageBuffer,
 } from "../src/usage-reporter.js";
 
@@ -120,7 +122,9 @@ describe("pulse usage reporter", () => {
     );
     await reportWorkspaceUsageImmediate(env, "ws_blk", { requests: 1 }, blockedFetch as unknown as typeof fetch);
     expect(sharedPulseUsageBuffer.isBlocked("ws_blk", Date.now())).toBe(true);
-    expect(sharedPulseUsageBuffer.isBlocked("ws_blk", Date.now() + 61_000)).toBe(false);
+    // Survives the 5-minute cron gap
+    expect(sharedPulseUsageBuffer.isBlocked("ws_blk", Date.now() + 5 * 60_000)).toBe(true);
+    expect(sharedPulseUsageBuffer.isBlocked("ws_blk", Date.now() + 10 * 60_000 + 1_000)).toBe(false);
 
     const allowedFetch = vi.fn(async () =>
       new Response(JSON.stringify({ ok: true, guardrail: { allowed: true } }), { status: 200 }),
@@ -136,5 +140,36 @@ describe("pulse usage reporter", () => {
     buffer.record("ws_buf", { requests: 1 });
     await buffer.maybeFlush(env, allowedFetch as unknown as typeof fetch);
     expect(buffer.isBlocked("ws_buf", Date.now())).toBe(false);
+  });
+
+  it("checks /api/internal/usage/status on cold isolates and caches allow/block decisions", async () => {
+    sharedPulseUsageBuffer.resetCache();
+    const env = baseEnv({
+      PLATFORM_SSO_VERIFY_URL: "https://cybersma.org/api/internal/pulse/sso/verify",
+      PORTAL_SERVICE_TOKEN: "pulse-tok",
+    });
+    const config = resolveUsageIngestConfig(env)!;
+    expect(resolveUsageStatusUrl(config)).toBe("https://cybersma.org/api/internal/usage/status");
+
+    const blockedStatus = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, guardrail: { allowed: false } }), { status: 200 }),
+    );
+    expect(await ensureWorkspaceQuotaAllowed(env, "ws_cold_blk", blockedStatus as unknown as typeof fetch, 1000)).toBe(false);
+    expect(await ensureWorkspaceQuotaAllowed(env, "ws_cold_blk", blockedStatus as unknown as typeof fetch, 1000 + 5 * 60_000)).toBe(false);
+    expect(blockedStatus).toHaveBeenCalledTimes(1);
+    const [url] = blockedStatus.mock.calls[0] as unknown as [string];
+    expect(url).toBe("https://cybersma.org/api/internal/usage/status?workspaceId=ws_cold_blk");
+
+    const allowedStatus = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, guardrail: { allowed: true } }), { status: 200 }),
+    );
+    expect(await ensureWorkspaceQuotaAllowed(env, "ws_cold_ok", allowedStatus as unknown as typeof fetch, 1000)).toBe(true);
+    expect(await ensureWorkspaceQuotaAllowed(env, "ws_cold_ok", allowedStatus as unknown as typeof fetch, 1000 + 5 * 60_000)).toBe(true);
+    expect(allowedStatus).toHaveBeenCalledTimes(1);
+
+    const failingStatus = vi.fn(async () => {
+      throw new Error("network down");
+    });
+    expect(await ensureWorkspaceQuotaAllowed(env, "ws_fail_open", failingStatus as unknown as typeof fetch, 1000)).toBe(true);
   });
 });

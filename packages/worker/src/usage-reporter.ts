@@ -5,6 +5,8 @@ const PRODUCT_CODE = "website-monitoring";
 const DEFAULT_MAX_REQUESTS = 10;
 const DEFAULT_MAX_D1_WRITES = 20;
 const DEFAULT_MAX_AGE_MS = 60_000;
+const DEFAULT_BLOCKED_TTL_MS = 10 * 60_000;
+const DEFAULT_ALLOWED_TTL_MS = 10 * 60_000;
 const INGEST_TIMEOUT_MS = 3_000;
 
 export interface UsageDelta {
@@ -116,9 +118,57 @@ export async function reportWorkspaceUsageImmediate(
   return result.ok;
 }
 
+export function resolveUsageStatusUrl(config: UsageIngestConfig): string {
+  const parsed = new URL(config.url);
+  parsed.pathname = "/api/internal/usage/status";
+  parsed.search = "";
+  return parsed.toString();
+}
+
+export async function ensureWorkspaceQuotaAllowed(
+  env: Env,
+  workspaceId: string | undefined | null,
+  fetchImpl: typeof fetch = fetch,
+  nowMs = Date.now(),
+): Promise<boolean> {
+  if (!isTrackableWorkspaceId(workspaceId)) return true;
+  if (sharedPulseUsageBuffer.isBlocked(workspaceId, nowMs)) return false;
+  if (sharedPulseUsageBuffer.hasFreshAllowance(workspaceId, nowMs)) return true;
+
+  const config = resolveUsageIngestConfig(env);
+  if (!config) return true;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), INGEST_TIMEOUT_MS);
+  try {
+    const statusUrl = new URL(resolveUsageStatusUrl(config));
+    statusUrl.searchParams.set("workspaceId", workspaceId.trim());
+    const response = await fetchImpl(statusUrl.toString(), {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        "X-Portal-Service-Token": config.token,
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) return true;
+    const body = (await response.json?.().catch(() => null)) as { guardrail?: { allowed?: boolean } } | null;
+    if (typeof body?.guardrail?.allowed === "boolean") {
+      sharedPulseUsageBuffer.setBlocked(workspaceId, !body.guardrail.allowed, DEFAULT_BLOCKED_TTL_MS, nowMs);
+      return body.guardrail.allowed;
+    }
+    return true;
+  } catch {
+    return true;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export class WorkspaceUsageBuffer {
   private readonly pending = new Map<string, BufferedUsage>();
   private readonly blockedUntil = new Map<string, number>();
+  private readonly allowedUntil = new Map<string, number>();
   private readonly maxRequests: number;
   private readonly maxD1WriteRows: number;
   private readonly maxAgeMs: number;
@@ -127,6 +177,24 @@ export class WorkspaceUsageBuffer {
     this.maxRequests = options?.maxRequests ?? DEFAULT_MAX_REQUESTS;
     this.maxD1WriteRows = options?.maxD1WriteRows ?? DEFAULT_MAX_D1_WRITES;
     this.maxAgeMs = options?.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
+  }
+
+  resetCache(): void {
+    this.blockedUntil.clear();
+    this.allowedUntil.clear();
+    this.pending.clear();
+  }
+
+  hasFreshAllowance(workspaceId?: string | null, nowMs = Date.now()): boolean {
+    if (!isTrackableWorkspaceId(workspaceId)) return false;
+    const key = workspaceId.trim();
+    const until = this.allowedUntil.get(key);
+    if (!until) return false;
+    if (nowMs >= until) {
+      this.allowedUntil.delete(key);
+      return false;
+    }
+    return true;
   }
 
   isBlocked(workspaceId?: string | null, nowMs = Date.now()): boolean {
@@ -141,13 +209,21 @@ export class WorkspaceUsageBuffer {
     return true;
   }
 
-  setBlocked(workspaceId: string | undefined | null, blocked: boolean, ttlMs = 60_000, nowMs = Date.now()): void {
+  setBlocked(
+    workspaceId: string | undefined | null,
+    blocked: boolean,
+    ttlMs = DEFAULT_BLOCKED_TTL_MS,
+    nowMs = Date.now(),
+  ): void {
     if (!isTrackableWorkspaceId(workspaceId)) return;
     const key = workspaceId.trim();
+    const safeTtl = Math.max(1_000, ttlMs);
     if (blocked) {
-      this.blockedUntil.set(key, nowMs + Math.max(1_000, ttlMs));
+      this.blockedUntil.set(key, nowMs + safeTtl);
+      this.allowedUntil.delete(key);
     } else {
       this.blockedUntil.delete(key);
+      this.allowedUntil.set(key, nowMs + DEFAULT_ALLOWED_TTL_MS);
     }
   }
 

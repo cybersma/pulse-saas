@@ -31,7 +31,7 @@ import {
 import { CONFIG } from "./config.js";
 import type { ResolvedSite } from "./config-types.js";
 import type { Env } from "./env.js";
-import { reportWorkspaceUsageImmediate, sharedPulseUsageBuffer } from "./usage-reporter.js";
+import { ensureWorkspaceQuotaAllowed, reportWorkspaceUsageImmediate } from "./usage-reporter.js";
 import { reconcile, type SiteResult } from "./incidents.js";
 import {
   appendHistory,
@@ -591,7 +591,7 @@ export async function runChecksBatch(
   const budget = subrequestBudgetFor(env);
 
   if (targetWorkspaceId) {
-    if (sharedPulseUsageBuffer.isBlocked(targetWorkspaceId)) {
+    if (!(await ensureWorkspaceQuotaAllowed(env, targetWorkspaceId))) {
       return { workspacesChecked: [], sitesChecked: 0, skippedWorkspaces: [targetWorkspaceId] };
     }
     const runtime = await loadWorkspaceRuntime(env.DB, targetWorkspaceId, encKey);
@@ -660,7 +660,7 @@ export async function runChecksBatch(
 
   for (const wsId of orderedIds) {
     // Keep headroom so we never trip Cloudflare's 50-subrequest Free Plan cap.
-    if (remainingSubrequests <= 0 || sharedPulseUsageBuffer.isBlocked(wsId)) {
+    if (remainingSubrequests <= 0 || !(await ensureWorkspaceQuotaAllowed(env, wsId))) {
       skippedWorkspaces.push(wsId);
       continue;
     }
