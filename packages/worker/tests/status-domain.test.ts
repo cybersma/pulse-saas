@@ -276,4 +276,61 @@ describe("public status hostname resolution & edge caching", () => {
     expect(sumHit.headers.get("x-pulse-cache")).toBe("HIT");
     expect(mock.getQueryCount()).toBe(0);
   });
+
+  it("isolates tenant pulse-<slug> hostnames from legacy fallback and mismatched workspace cookies", async () => {
+    const mock = createMockD1();
+    const env = makeEnv(mock.db);
+
+    // Unauthenticated requests on pulse-mkt.* must never fall back to legacy workspace settings.
+    const anonMe = await worker.fetch(new Request("https://pulse-mkt.cybersma.site/auth/me"), env);
+    expect(anonMe.status).toBe(200);
+    expect(await anonMe.json()).toEqual({
+      authenticated: false,
+      canManageConfig: false,
+      publicStatusPage: false,
+      publicDashboard: false,
+    });
+    expect(mock.getQueryCount()).toBe(0);
+
+    const anonSummary = await worker.fetch(
+      new Request("https://pulse-mkt.cybersma.site/data/summary.json"),
+      env,
+    );
+    expect(anonSummary.status).toBe(401);
+    expect(mock.getQueryCount()).toBe(0);
+
+    // A session cookie belonging to workspaceSlug "other" must be ignored on pulse-mkt.*
+    const { platformLoginResponse } = await import("../src/auth.js");
+    const otherLogin = await platformLoginResponse(
+      {
+        email: "other@example.com",
+        name: "Other User",
+        workspaceId: "ws-other",
+        workspaceSlug: "other",
+        deploymentId: "dep-other",
+        workspaceRole: "owner",
+      },
+      env,
+    );
+    const otherCookie = (otherLogin.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const crossTenantMe = await worker.fetch(
+      new Request("https://pulse-mkt.cybersma.site/auth/me", {
+        headers: { cookie: otherCookie },
+      }),
+      env,
+    );
+    expect(await crossTenantMe.json()).toEqual({
+      authenticated: false,
+      canManageConfig: false,
+      publicStatusPage: false,
+      publicDashboard: false,
+    });
+    const crossTenantData = await worker.fetch(
+      new Request("https://pulse-mkt.cybersma.site/data/summary.json", {
+        headers: { cookie: otherCookie },
+      }),
+      env,
+    );
+    expect(crossTenantData.status).toBe(401);
+  });
 });

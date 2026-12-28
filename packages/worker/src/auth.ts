@@ -269,6 +269,14 @@ export async function verifyPlatformSsoToken(
   };
 }
 
+export function isWorkspaceSsoSession(session: Session | null): boolean {
+  return Boolean(
+    session &&
+      (session.workspaceRole ||
+        (session.workspaceId && session.workspaceId !== "legacy")),
+  );
+}
+
 /** Create a product session from a verified Platform identity. */
 export async function platformLoginResponse(identity: PlatformSsoIdentity, env: Env): Promise<Response> {
   const secret = env.PULSE_SESSION_SECRET || env.BLIP_SESSION_SECRET;
@@ -282,7 +290,7 @@ export async function platformLoginResponse(identity: PlatformSsoIdentity, env: 
     ...(identity.workspaceSlug ? { workspaceSlug: identity.workspaceSlug } : {}),
     ...(identity.deploymentId ? { deploymentId: identity.deploymentId } : {}),
     workspaceRole: identity.workspaceRole,
-    role: identity.workspaceRole === "owner" || identity.workspaceRole === "admin" ? "ADMIN" : "VIEWER",
+    role: ["owner", "admin", "operator"].includes(identity.workspaceRole ?? "") ? "ADMIN" : "VIEWER",
     groups: [],
     sites: [],
     exp,
@@ -326,7 +334,7 @@ export function meBody(
     };
   }
   const scope =
-    session.role === "SUPER_ADMIN" || session.role === "ADMIN"
+    session.role === "SUPER_ADMIN" || session.role === "ADMIN" || isWorkspaceSsoSession(session)
       ? "all"
       : { groups: session.groups, sites: session.sites };
   return {
@@ -348,7 +356,7 @@ export function meBody(
 
 export function scopeFor(session: Session | null, access: AccessConfig): Scope {
   if (!session) return access.publicStatusPage ? "public" : "public"; // anon always = public set
-  if (session.role === "SUPER_ADMIN" || session.role === "ADMIN") return "all";
+  if (session.role === "SUPER_ADMIN" || session.role === "ADMIN" || isWorkspaceSsoSession(session)) return "all";
   return { groups: new Set(session.groups), sites: new Set(session.sites) };
 }
 

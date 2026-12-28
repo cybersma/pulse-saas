@@ -93,6 +93,32 @@ export function isDemoDomainRequest(request: Request, env: Env): boolean {
   return matchesHostnameList(request, env.PULSE_DEMO_HOSTNAME);
 }
 
+export function extractTenantPulseSlug(request: Request, env: Env): string | null {
+  if (isStatusDomainRequest(request, env) || isDemoDomainRequest(request, env)) {
+    return null;
+  }
+  const labels = new URL(request.url).hostname.toLowerCase().split(".");
+  if (labels.length < 3) return null;
+  const match = /^pulse-([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(labels[0] ?? "");
+  return match ? match[1]! : null;
+}
+
+function resolveEffectiveSession(
+  request: Request,
+  session: Session | null,
+  env: Env,
+): { effectiveSession: Session | null; tenantSlug: string | null } {
+  const tenantSlug = extractTenantPulseSlug(request, env);
+  if (
+    tenantSlug &&
+    session?.workspaceSlug &&
+    session.workspaceSlug.toLowerCase() !== tenantSlug
+  ) {
+    return { effectiveSession: null, tenantSlug };
+  }
+  return { effectiveSession: session, tenantSlug };
+}
+
 export function resolveRequestWorkspace(
   request: Request,
   session: Session | null,
@@ -228,9 +254,14 @@ export default {
     // --- auth endpoints ---
     if (path === "/auth/me") {
       const session = await getSession(request, env);
-      const { workspaceId, statusDomainOnly, demoMode } = resolveRequestWorkspace(request, session, env);
+      const { effectiveSession: scopedSession, tenantSlug } = resolveEffectiveSession(request, session, env);
+      const { workspaceId, statusDomainOnly, demoMode } = resolveRequestWorkspace(request, scopedSession, env);
       const isPublicDedicatedHost = statusDomainOnly || demoMode;
-      const effectiveSession = isPublicDedicatedHost ? null : session;
+      const effectiveSession = isPublicDedicatedHost ? null : scopedSession;
+
+      if (tenantSlug && !effectiveSession && !env.CYBERSMA_WORKSPACE_ID) {
+        return jsonAuth(meBody(null, false, false, false, false));
+      }
 
       // Edge-cache /auth/me on dedicated public hostnames to avoid D1 reads under traffic spikes.
       const cache = isPublicDedicatedHost && request.method === "GET" ? getEdgeCache() : null;
@@ -468,8 +499,13 @@ export default {
         });
       }
       const session = await getSession(request, env);
-      const { workspaceId, statusDomainOnly, demoMode } = resolveRequestWorkspace(request, session, env);
-      const effectiveSession = statusDomainOnly || demoMode ? null : session;
+      const { effectiveSession: scopedSession, tenantSlug } = resolveEffectiveSession(request, session, env);
+      const { workspaceId, statusDomainOnly, demoMode } = resolveRequestWorkspace(request, scopedSession, env);
+      const effectiveSession = statusDomainOnly || demoMode ? null : scopedSession;
+
+      if (tenantSlug && !effectiveSession && !env.CYBERSMA_WORKSPACE_ID) {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
       const isAnonGet = !effectiveSession && request.method === "GET";
 
       const cache = isAnonGet ? getEdgeCache() : null;

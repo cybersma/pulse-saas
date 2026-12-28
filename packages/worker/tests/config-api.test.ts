@@ -7,6 +7,7 @@ vi.mock("cloudflare:sockets", () => ({
 import { decryptJson, encryptJson, maskSecret } from "../src/crypto.js";
 import { handleConfigApi } from "../src/api.js";
 import { platformLoginResponse } from "../src/auth.js";
+import worker from "../src/index.js";
 import type { Env } from "../src/env.js";
 
 /**
@@ -414,5 +415,180 @@ describe("config API (RBAC, monitors, settings, channels)", () => {
     expect(updateCh?.status).toBe(200);
     const updJson = (await updateCh!.json()) as { channel: { secretHints: { botToken?: string } } };
     expect(updJson.channel.secretHints.botToken).toBe("••••OKEN");
+  });
+
+  it("grants workspace SSO viewers read-only scope='all' while keeping mutations forbidden", async () => {
+    const { db } = createMockD1();
+    const env = makeEnv(db);
+    const ownerRes = await platformLoginResponse(
+      {
+        email: "owner@mkt.test",
+        name: "Owner",
+        workspaceId: "ws-mkt",
+        workspaceSlug: "mkt",
+        deploymentId: "dep-mkt",
+        workspaceRole: "owner",
+      },
+      env,
+    );
+    const ownerCookie = (ownerRes.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+    // Owner creates a private monitor (public: false).
+    const created = await handleConfigApi(
+      new Request("https://pulse-mkt.cybersma.org/api/monitors", {
+        method: "POST",
+        headers: { cookie: ownerCookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          config: { name: "Private Web", url: "https://mkt.example.com", paused: true, public: false },
+        }),
+      }),
+      "/api/monitors",
+      env,
+    );
+    expect(created?.status).toBe(201);
+
+    // Viewer logs in via Platform SSO for workspace mkt.
+    const viewerRes = await platformLoginResponse(
+      {
+        email: "mannguyen@globalhansoll.com",
+        name: "Huy",
+        workspaceId: "ws-mkt",
+        workspaceSlug: "mkt",
+        deploymentId: "dep-mkt",
+        workspaceRole: "viewer",
+      },
+      env,
+    );
+    const viewerBody = (await viewerRes.json()) as Record<string, unknown>;
+    expect(viewerBody.role).toBe("VIEWER");
+    expect(viewerBody.canManageConfig).toBe(false);
+    expect(viewerBody.scope).toBe("all");
+    const viewerCookie = (viewerRes.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+    const meRes = await worker.fetch(
+      new Request("https://pulse-mkt.cybersma.org/auth/me", {
+        headers: { cookie: viewerCookie },
+      }),
+      env,
+    );
+    expect(meRes.status).toBe(200);
+    const meJson = (await meRes.json()) as Record<string, unknown>;
+    expect(meJson.role).toBe("VIEWER");
+    expect(meJson.canManageConfig).toBe(false);
+    expect(meJson.scope).toBe("all");
+
+    // Viewer sees workspace summary, history, incidents, and monitor list (including private monitors).
+    const summaryRes = await worker.fetch(
+      new Request("https://pulse-mkt.cybersma.org/data/summary.json", {
+        headers: { cookie: viewerCookie },
+      }),
+      env,
+    );
+    expect(summaryRes.status).toBe(200);
+    const summaryJson = (await summaryRes.json()) as { sites: Array<{ id: string }> };
+    expect(summaryJson.sites.map((s) => s.id)).toEqual(["private-web"]);
+
+    const historyRes = await worker.fetch(
+      new Request("https://pulse-mkt.cybersma.org/data/history/private-web.json", {
+        headers: { cookie: viewerCookie },
+      }),
+      env,
+    );
+    expect(historyRes.status).toBe(200);
+
+    const incidentsRes = await worker.fetch(
+      new Request("https://pulse-mkt.cybersma.org/data/incidents.json", {
+        headers: { cookie: viewerCookie },
+      }),
+      env,
+    );
+    expect(incidentsRes.status).toBe(200);
+
+    const monitorsRes = await handleConfigApi(
+      new Request("https://pulse-mkt.cybersma.org/api/monitors", {
+        method: "GET",
+        headers: { cookie: viewerCookie },
+      }),
+      "/api/monitors",
+      env,
+    );
+    expect(monitorsRes?.status).toBe(200);
+    const monitorsJson = (await monitorsRes!.json()) as { monitors: Array<{ id: string }> };
+    expect(monitorsJson.monitors.map((m) => m.id)).toEqual(["private-web"]);
+
+    // Viewer still cannot mutate config or access channels.
+    expect(
+      (
+        await handleConfigApi(
+          new Request("https://pulse-mkt.cybersma.org/api/monitors", {
+            method: "POST",
+            headers: { cookie: viewerCookie, "content-type": "application/json" },
+            body: JSON.stringify({ config: { name: "Blocked", url: "https://blocked.example.com" } }),
+          }),
+          "/api/monitors",
+          env,
+        )
+      )?.status,
+    ).toBe(403);
+    expect(
+      (
+        await handleConfigApi(
+          new Request("https://pulse-mkt.cybersma.org/api/settings", {
+            method: "PUT",
+            headers: { cookie: viewerCookie, "content-type": "application/json" },
+            body: JSON.stringify({ brand: { name: "Hacked" } }),
+          }),
+          "/api/settings",
+          env,
+        )
+      )?.status,
+    ).toBe(403);
+    expect(
+      (
+        await handleConfigApi(
+          new Request("https://pulse-mkt.cybersma.org/api/channels", {
+            method: "GET",
+            headers: { cookie: viewerCookie },
+          }),
+          "/api/channels",
+          env,
+        )
+      )?.status,
+    ).toBe(403);
+    expect(
+      (
+        await handleConfigApi(
+          new Request("https://pulse-mkt.cybersma.org/api/channels", {
+            method: "POST",
+            headers: { cookie: viewerCookie, "content-type": "application/json" },
+            body: JSON.stringify({ type: "webhook", name: "Hook", settings: { url: "https://example.com" } }),
+          }),
+          "/api/channels",
+          env,
+        )
+      )?.status,
+    ).toBe(403);
+  });
+
+  it("maps workspace operator and admin SSO roles to ADMIN with canManageConfig=true", async () => {
+    const { db } = createMockD1();
+    const env = makeEnv(db);
+    for (const workspaceRole of ["operator", "admin"] as const) {
+      const res = await platformLoginResponse(
+        {
+          email: `${workspaceRole}@mkt.test`,
+          name: workspaceRole,
+          workspaceId: "ws-mkt",
+          workspaceSlug: "mkt",
+          deploymentId: "dep-mkt",
+          workspaceRole,
+        },
+        env,
+      );
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body.role).toBe("ADMIN");
+      expect(body.canManageConfig).toBe(true);
+      expect(body.scope).toBe("all");
+    }
   });
 });
