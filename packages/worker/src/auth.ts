@@ -290,7 +290,11 @@ export async function platformLoginResponse(identity: PlatformSsoIdentity, env: 
     ...(identity.workspaceSlug ? { workspaceSlug: identity.workspaceSlug } : {}),
     ...(identity.deploymentId ? { deploymentId: identity.deploymentId } : {}),
     workspaceRole: identity.workspaceRole,
-    role: ["owner", "admin", "operator"].includes(identity.workspaceRole ?? "") ? "ADMIN" : "VIEWER",
+    role: ["owner", "admin"].includes(identity.workspaceRole ?? "")
+      ? "SUPER_ADMIN"
+      : identity.workspaceRole === "operator"
+        ? "ADMIN"
+        : "VIEWER",
     groups: [],
     sites: [],
     exp,

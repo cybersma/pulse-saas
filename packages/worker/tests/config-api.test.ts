@@ -570,10 +570,15 @@ describe("config API (RBAC, monitors, settings, channels)", () => {
     ).toBe(403);
   });
 
-  it("maps workspace operator and admin SSO roles to ADMIN with canManageConfig=true", async () => {
+  it("maps workspace owner/admin SSO roles to SUPER_ADMIN and operator to ADMIN", async () => {
     const { db } = createMockD1();
     const env = makeEnv(db);
-    for (const workspaceRole of ["operator", "admin"] as const) {
+    const expectedRoles = {
+      owner: "SUPER_ADMIN",
+      admin: "SUPER_ADMIN",
+      operator: "ADMIN",
+    } as const;
+    for (const [workspaceRole, expectedRole] of Object.entries(expectedRoles)) {
       const res = await platformLoginResponse(
         {
           email: `${workspaceRole}@mkt.test`,
@@ -586,7 +591,7 @@ describe("config API (RBAC, monitors, settings, channels)", () => {
         env,
       );
       const body = (await res.json()) as Record<string, unknown>;
-      expect(body.role).toBe("ADMIN");
+      expect(body.role).toBe(expectedRole);
       expect(body.canManageConfig).toBe(true);
       expect(body.scope).toBe("all");
     }
