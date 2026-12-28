@@ -18,12 +18,12 @@
     "@blip/shared": "*"
   },
   "devDependencies": {
-    "@cloudflare/workerd-linux-64": "^1.20260617.1",
+    "@cloudflare/workerd-linux-64": "^1.20261223.1",
     "@cloudflare/workers-types": "^4.20250109.0",
-    "@esbuild/linux-x64": "^0.28.1",
+    "@esbuild/linux-x64": "^0.28.2",
     "typescript": "^5.7.2",
     "vitest": "^3.2.6",
-    "wrangler": "^4.56.0",
-    "yaml": "^2.6.1"
+    "wrangler": "^4.177.0",
+    "yaml": "^2.9.1"
   }
 }
