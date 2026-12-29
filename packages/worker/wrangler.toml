@@ -57,6 +57,11 @@ binding = "DB"
 database_name = "pulse-db"
 database_id = "514f0b3c-b7b1-45ee-a2e0-fa15266948fc"
 
+# R2 bucket storing public Pulse Local Agent release binaries (.exe, .msi, Linux) & checksums.
+[[r2_buckets]]
+binding = "AGENT_RELEASES"
+bucket_name = "pulse-agent-releases"
+
 # Static dashboard assets. The dashboard is a built SPA; unknown routes fall
 # back to index.html so client-side routing works. The Worker's own fetch()
 # handler intercepts /data/* BEFORE assets, so the JSON API is served from D1.

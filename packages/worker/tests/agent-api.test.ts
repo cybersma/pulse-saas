@@ -162,10 +162,38 @@ function createAgentTestD1() {
   };
 }
 
-function makeEnv(db: D1Database): Env {
+function createMockR2() {
+  const objects = new Map<string, string>();
+  return {
+    objects,
+    bucket: {
+      async get(key: string) {
+        const val = objects.get(key);
+        if (val === undefined) return null;
+        const buf = new TextEncoder().encode(val);
+        return {
+          size: buf.byteLength,
+          httpEtag: `"etag-${key}"`,
+          body: buf,
+        };
+      },
+      async head(key: string) {
+        const val = objects.get(key);
+        if (val === undefined) return null;
+        return {
+          size: new TextEncoder().encode(val).byteLength,
+          httpEtag: `"etag-${key}"`,
+        };
+      },
+    } as unknown as R2Bucket,
+  };
+}
+
+function makeEnv(db: D1Database, r2?: R2Bucket): Env {
   return {
     DB: db,
     ASSETS: { fetch: async () => new Response("spa") } as unknown as Fetcher,
+    ...(r2 ? { AGENT_RELEASES: r2 } : {}),
     PULSE_SESSION_SECRET: "agent-test-secret",
     PULSE_MAX_AGENTS: "3",
     PULSE_AGENT_RELEASE_REPO: "cybersma/pulse-saas",
@@ -216,14 +244,19 @@ describe("Local Agent API, installers & offline watchdog", () => {
     }
   });
 
-  it("serves OS installers on workspace hostnames and blocks them on status/demo hostnames", async () => {
+  it("serves OS installers and R2 artifacts on workspace hostnames and blocks them on status/demo hostnames", async () => {
     const mock = createAgentTestD1();
-    const env = makeEnv(mock.db);
+    const r2 = createMockR2();
+    r2.objects.set("latest/checksums.txt", "abc123  pulse-agent-windows-amd64.msi\n");
+    r2.objects.set("latest/pulse-agent-windows-amd64.msi", "fake-msi-bytes");
+    const env = makeEnv(mock.db, r2.bucket);
 
     const ps = await worker.fetch(new Request("https://pulse-hq.cybersma.org/agent/install.ps1"), env);
     expect(ps.status).toBe(200);
     const psText = await ps.text();
     expect(psText).toContain("https://pulse-hq.cybersma.org");
+    expect(psText).toContain("/agent/download");
+    expect(psText).not.toContain("github.com");
     expect(psText).toContain("CyberSMAPulseAgent");
     expect(psText).toContain("Get-FileHash");
 
@@ -231,13 +264,33 @@ describe("Local Agent API, installers & offline watchdog", () => {
     expect(sh.status).toBe(200);
     const shText = await sh.text();
     expect(shText).toContain("https://pulse-hq.cybersma.org");
+    expect(shText).toContain("/agent/download");
+    expect(shText).not.toContain("github.com");
     expect(shText).toContain("systemd");
     expect(shText).toContain("sha256sum");
 
+    const sums = await worker.fetch(new Request("https://pulse-hq.cybersma.org/agent/download/checksums.txt"), env);
+    expect(sums.status).toBe(200);
+    expect(await sums.text()).toContain("pulse-agent-windows-amd64.msi");
+
+    const msiHead = await worker.fetch(
+      new Request("https://pulse-hq.cybersma.org/agent/download/pulse-agent-windows-amd64.msi", { method: "HEAD" }),
+      env,
+    );
+    expect(msiHead.status).toBe(200);
+    expect(msiHead.headers.get("content-type")).toBe("application/x-msi");
+
+    const traversal = await worker.fetch(new Request("https://pulse-hq.cybersma.org/agent/download/%2e%2e%2fetc%2fpasswd"), env);
+    expect(traversal.status).toBe(404);
+
     const blockedStatus = await worker.fetch(new Request("https://status.cybersma.org/agent/install.ps1"), env);
     expect(blockedStatus.status).toBe(403);
+    const blockedStatusDl = await worker.fetch(new Request("https://status.cybersma.org/agent/download/checksums.txt"), env);
+    expect(blockedStatusDl.status).toBe(403);
     const blockedDemo = await worker.fetch(new Request("https://pulse-demo.cybersma.org/agent/install.sh"), env);
     expect(blockedDemo.status).toBe(403);
+    const blockedDemoDl = await worker.fetch(new Request("https://pulse-demo.cybersma.org/agent/download/checksums.txt"), env);
+    expect(blockedDemoDl.status).toBe(403);
   });
 
   it("manages agent CRUD, quota, rotation, job dispatch, report ingestion & offline watchdog", async () => {

@@ -1,9 +1,11 @@
 /**
  * CyberSMA Pulse Local Agent APIs & OS installer endpoints.
  *
- *   Public installers (no auth; token passed via CLI flag, never in URL):
+ *   Public installers & R2 artifact proxy (no auth; token passed via CLI flag):
  *     GET  /agent/install.ps1        Windows Server PowerShell service installer
  *     GET  /agent/install.sh         Linux systemd service installer
+ *     GET  /agent/download/:file     Latest binary/MSI/checksums from R2
+ *     GET  /agent/download/:ver/:file Versioned binary/MSI/checksums from R2
  *
  *   Agent runtime APIs (Authorization: Bearer pla_...):
  *     GET  /api/agent/jobs           Fetch enabled LAN monitor jobs for this agent
@@ -46,7 +48,14 @@ import {
 import { iso } from "./time.js";
 import { validateAgentName, validateAgentReport } from "./validation.js";
 
-const DEFAULT_AGENT_REPO = "cybersma/pulse-saas";
+const AGENT_ARTIFACTS = new Map<string, string>([
+  ["pulse-agent-windows-amd64.exe", "application/octet-stream"],
+  ["pulse-agent-windows-amd64.msi", "application/x-msi"],
+  ["pulse-agent-linux-amd64", "application/octet-stream"],
+  ["pulse-agent-linux-arm64", "application/octet-stream"],
+  ["checksums.txt", "text/plain; charset=utf-8"],
+]);
+const AGENT_VERSION_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -88,22 +97,15 @@ function sessionWorkspaceId(session: Session): string {
   return session.workspaceId?.trim() || "legacy";
 }
 
-function agentRepo(env: Env): string {
-  const configured = env.PULSE_AGENT_RELEASE_REPO?.trim();
-  return configured && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(configured)
-    ? configured
-    : DEFAULT_AGENT_REPO;
-}
-
 function extractBearerToken(request: Request): string | null {
   const auth = request.headers.get("authorization") || "";
   const match = /^Bearer\s+(\S+)$/i.exec(auth.trim());
   return match ? match[1]! : null;
 }
 
-function buildInstallCommands(origin: string, repo: string, token: string): AgentInstallCommands {
+function buildInstallCommands(origin: string, token: string): AgentInstallCommands {
   const cleanOrigin = origin.replace(/\/$/, "");
-  const msiUrl = `https://github.com/${repo}/releases/latest/download/pulse-agent-windows-amd64.msi`;
+  const msiUrl = `${cleanOrigin}/agent/download/pulse-agent-windows-amd64.msi`;
   return {
     windowsPowerShell: `& ([scriptblock]::Create((irm "${cleanOrigin}/agent/install.ps1"))) -Token "${token}"`,
     windowsMsiUrl: msiUrl,
@@ -114,7 +116,7 @@ function buildInstallCommands(origin: string, repo: string, token: string): Agen
   };
 }
 
-function renderPowerShellInstaller(defaultOrigin: string, repo: string): string {
+function renderPowerShellInstaller(defaultOrigin: string): string {
   const safeOrigin = defaultOrigin.replace(/"/g, "");
   return `# CyberSMA Pulse Local Agent — Windows Server Installer
 # Usage (PowerShell as Administrator):
@@ -137,7 +139,6 @@ $DataDir     = Join-Path $env:ProgramData "CyberSMA\\PulseAgent"
 $ExePath     = Join-Path $InstallDir "pulse-agent.exe"
 $ConfigPath  = Join-Path $DataDir "config.json"
 $AssetName   = "pulse-agent-windows-amd64.exe"
-$Repo        = "${repo}"
 
 function Assert-Admin {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -171,10 +172,11 @@ if ([Net.ServicePointManager]::SecurityProtocol -notmatch "Tls12") {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
+$CleanUrl = $ServerUrl.TrimEnd("/")
 $BaseDownloadUrl = if ($Version -eq "latest") {
-  "https://github.com/$Repo/releases/latest/download"
+  "$CleanUrl/agent/download"
 } else {
-  "https://github.com/$Repo/releases/download/$Version"
+  "$CleanUrl/agent/download/$Version"
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -240,7 +242,7 @@ Write-Host "  Service: $ServiceName (Automatic restart enabled)"
 `;
 }
 
-function renderLinuxInstaller(defaultOrigin: string, repo: string): string {
+function renderLinuxInstaller(defaultOrigin: string): string {
   const safeOrigin = defaultOrigin.replace(/"/g, "");
   return `#!/usr/bin/env bash
 # CyberSMA Pulse Local Agent — Linux systemd Installer
@@ -254,7 +256,6 @@ SERVER_URL="${safeOrigin}"
 TOKEN=""
 VERSION="latest"
 UNINSTALL=0
-REPO="${repo}"
 SERVICE_NAME="cybersma-pulse-agent"
 BIN_PATH="/usr/local/bin/pulse-agent"
 CONFIG_DIR="/etc/cybersma-pulse-agent"
@@ -301,11 +302,12 @@ case "$ARCH_RAW" in
   *) echo "Error: unsupported CPU architecture: $ARCH_RAW" >&2; exit 1 ;;
 esac
 
+CLEAN_URL="\${SERVER_URL%/}"
 ASSET_NAME="pulse-agent-linux-\${ARCH}"
 if [[ "$VERSION" == "latest" ]]; then
-  BASE_URL="https://github.com/\${REPO}/releases/latest/download"
+  BASE_URL="\${CLEAN_URL}/agent/download"
 else
-  BASE_URL="https://github.com/\${REPO}/releases/download/\${VERSION}"
+  BASE_URL="\${CLEAN_URL}/agent/download/\${VERSION}"
 fi
 
 TMP_DIR="$(mktemp -d)"
@@ -380,6 +382,63 @@ fi
 `;
 }
 
+async function serveAgentDownload(
+  request: Request,
+  path: string,
+  env: Env,
+): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return json({ error: "Method not allowed" }, 405);
+  }
+  const rest = path.slice("/agent/download/".length);
+  const parts = rest.split("/").filter(Boolean);
+  let r2Key = "";
+  let fileName = "";
+  if (parts.length === 1) {
+    fileName = decodeURIComponent(parts[0]!);
+    r2Key = `latest/${fileName}`;
+  } else if (parts.length === 2) {
+    const ver = decodeURIComponent(parts[0]!);
+    if (!AGENT_VERSION_RE.test(ver)) {
+      return json({ error: "Invalid agent version" }, 400);
+    }
+    fileName = decodeURIComponent(parts[1]!);
+    r2Key = `${ver}/${fileName}`;
+  } else {
+    return json({ error: "Agent artifact not found" }, 404);
+  }
+
+  const contentType = AGENT_ARTIFACTS.get(fileName);
+  if (!contentType) {
+    return json({ error: "Agent artifact not found" }, 404);
+  }
+  if (!env.AGENT_RELEASES) {
+    return json({ error: "Agent release storage is not configured" }, 503);
+  }
+
+  const obj =
+    request.method === "HEAD"
+      ? await env.AGENT_RELEASES.head(r2Key)
+      : await env.AGENT_RELEASES.get(r2Key);
+  if (!obj) {
+    return json({ error: "Agent artifact not found" }, 404);
+  }
+
+  const headers = new Headers();
+  headers.set("content-type", contentType);
+  headers.set("cache-control", "public, max-age=300");
+  if (typeof obj.size === "number") headers.set("content-length", String(obj.size));
+  if (obj.httpEtag) headers.set("etag", obj.httpEtag);
+  if (!fileName.endsWith(".txt")) {
+    headers.set("content-disposition", `attachment; filename="${fileName}"`);
+  }
+
+  return new Response(
+    request.method === "HEAD" ? null : (obj as R2ObjectBody).body,
+    { status: 200, headers },
+  );
+}
+
 /**
  * Handle `/agent/*`, `/api/agent/*`, and `/api/agents*`. Returns null if unmatched.
  */
@@ -389,18 +448,20 @@ export async function handleAgentRoutes(
   env: Env,
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  const repo = agentRepo(env);
 
   // -------------------------------------------------------------------------
-  // Public installer scripts (Windows PowerShell & Linux bash)
+  // Public installer scripts & R2 binary/MSI downloads
   // -------------------------------------------------------------------------
   if (path === "/agent/install.ps1") {
     if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-    return textScript(renderPowerShellInstaller(url.origin, repo));
+    return textScript(renderPowerShellInstaller(url.origin));
   }
   if (path === "/agent/install.sh") {
     if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-    return textScript(renderLinuxInstaller(url.origin, repo));
+    return textScript(renderLinuxInstaller(url.origin));
+  }
+  if (path.startsWith("/agent/download/")) {
+    return serveAgentDownload(request, path, env);
   }
 
   // -------------------------------------------------------------------------
@@ -501,7 +562,7 @@ export async function handleAgentRoutes(
       const response: AgentCreateResponse = {
         agent: created.agent,
         token: created.token,
-        install: buildInstallCommands(url.origin, repo, created.token),
+        install: buildInstallCommands(url.origin, created.token),
       };
       return json(response, 201);
     }
@@ -524,7 +585,7 @@ export async function handleAgentRoutes(
     const response: AgentCreateResponse = {
       agent: rotated.agent,
       token: rotated.token,
-      install: buildInstallCommands(url.origin, repo, rotated.token),
+      install: buildInstallCommands(url.origin, rotated.token),
     };
     return json(response);
   }

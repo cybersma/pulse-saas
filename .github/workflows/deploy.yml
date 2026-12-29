@@ -175,9 +175,10 @@ jobs:
             packages/agent/pulse-agent-windows-amd64.msi
 
   upload-agent-assets:
-    name: Publish Local Agent binaries & checksums to Release
+    name: Publish Local Agent binaries & checksums to Release and R2
     needs: [build-agent-unix, build-agent-windows]
     runs-on: ubuntu-latest
+    environment: production
     permissions:
       contents: write
     steps:
@@ -203,3 +204,24 @@ jobs:
             checksums.txt \
             --repo "$GITHUB_REPOSITORY" \
             --clobber
+
+      - name: Upload agent binaries & checksums to Cloudflare R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          ACCOUNT_ID=$(curl --fail --silent -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts" | jq -r '.result[0].id')
+          test -n "$ACCOUNT_ID" -a "$ACCOUNT_ID" != "null"
+          BUCKET="pulse-agent-releases"
+          cd dist-agent
+          for file in pulse-agent-linux-amd64 pulse-agent-linux-arm64 pulse-agent-windows-amd64.exe pulse-agent-windows-amd64.msi checksums.txt; do
+            for prefix in latest "$RELEASE_TAG"; do
+              echo "Uploading ${prefix}/${file} to R2 ${BUCKET}..."
+              curl --fail --silent --show-error -X PUT \
+                -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+                --data-binary "@${file}" \
+                "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/r2/buckets/${BUCKET}/objects/${prefix}/${file}" > /dev/null
+            done
+          done
