@@ -19,6 +19,7 @@ import type {
   JsonAssertion,
   MonitorRecord,
   MonitorTestResult,
+  ProbeRunner,
   SiteConfig,
 } from "@blip/shared";
 import { Dialog } from "@/components/ui/dialog";
@@ -32,7 +33,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { createMonitor, testMonitorConfig, updateMonitor } from "@/lib/api";
+import { createMonitor, testMonitorConfig, updateMonitor, useAgents } from "@/lib/api";
 import { useToast } from "@/components/ToastProvider";
 import { cn } from "@/lib/utils";
 
@@ -92,11 +93,15 @@ export function MonitorFormDialog({
 }: MonitorFormDialogProps) {
   const { toast } = useToast();
   const isEdit = Boolean(initial);
+  const { data: agentsRes } = useAgents(open);
+  const agents = agentsRes?.agents ?? [];
 
   // Core fields
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [type, setType] = useState<CheckType>("http");
+  const [runner, setRunner] = useState<ProbeRunner>("cloud");
+  const [agentId, setAgentId] = useState<string>("");
   const [group, setGroup] = useState<string>("");
   const [isPublic, setIsPublic] = useState(true);
   const [paused, setPaused] = useState(false);
@@ -137,6 +142,8 @@ export function MonitorFormDialog({
       setName(c.name ?? "");
       setUrl(c.url ?? "");
       setType(c.type ?? "http");
+      setRunner(c.runner === "agent" ? "agent" : "cloud");
+      setAgentId(c.agentId ?? "");
       setGroup(c.group ?? "");
       setIsPublic(c.public ?? true);
       setPaused(c.paused ?? false);
@@ -200,6 +207,8 @@ export function MonitorFormDialog({
       setName(prefill?.name ?? "");
       setUrl(prefill?.url ?? "");
       setType("http");
+      setRunner("cloud");
+      setAgentId("");
       setGroup("");
       setIsPublic(true);
       setPaused(false);
@@ -258,6 +267,8 @@ export function MonitorFormDialog({
       type,
       public: isPublic,
       paused,
+      ...(runner === "agent" ? { runner: "agent" } : {}),
+      ...(runner === "agent" && agentId ? { agentId } : {}),
     };
 
     if (group) config.group = group;
@@ -394,8 +405,13 @@ export function MonitorFormDialog({
             type="button"
             variant="outline"
             onClick={() => void handleTest()}
-            disabled={saving || testing}
+            disabled={saving || testing || runner === "agent"}
             className="mr-auto"
+            title={
+              runner === "agent"
+                ? "Local Agent monitors are probed from your private network after saving"
+                : undefined
+            }
           >
             {testing ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
             Test check
@@ -463,7 +479,11 @@ export function MonitorFormDialog({
 
           <div className="space-y-1.5">
             <label htmlFor="m-url" className="text-xs font-medium text-foreground">
-              {type === "tcp" ? "Host or host:port" : "Target URL"}{" "}
+              {type === "tcp"
+                ? "Host or host:port"
+                : type === "ping"
+                  ? "IP address or hostname"
+                  : "Target URL"}{" "}
               <span className="text-down">*</span>
             </label>
             <Input
@@ -471,9 +491,74 @@ export function MonitorFormDialog({
               required
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder={type === "tcp" ? "db.example.com:5432" : "https://example.com"}
+              placeholder={
+                type === "ping"
+                  ? "192.168.1.1"
+                  : type === "tcp"
+                    ? runner === "agent"
+                      ? "192.168.1.10:1433"
+                      : "db.example.com:5432"
+                    : runner === "agent"
+                      ? "http://192.168.1.20:8080/health"
+                      : "https://example.com"
+              }
             />
           </div>
+        </div>
+
+        {/* Probe location: Cloud Edge vs Local Agent (Private LAN) */}
+        <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-foreground">Probe location</label>
+            <Select
+              value={runner}
+              onValueChange={(v) => {
+                const next = v as ProbeRunner;
+                setRunner(next);
+                if (next === "cloud" && type === "ping") setType("http");
+                if (next === "agent") setDomainEnabled(false);
+              }}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="cloud">Cloud (Cloudflare Edge)</SelectItem>
+                <SelectItem value="agent">Local Agent (Private LAN)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {runner === "agent" ? (
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-foreground">Target agent</label>
+              <Select
+                value={agentId || "__any__"}
+                onValueChange={(v) => setAgentId(v === "__any__" ? "" : v)}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Any online agent" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__any__">Any online agent in workspace</SelectItem>
+                  {agents.map((a) => (
+                    <SelectItem key={a.id} value={a.id}>
+                      {a.name} ({a.online ? "online" : "offline"})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {agents.length === 0 && (
+                <p className="text-[11px] text-degraded">
+                  No local agents configured yet — add one in Settings → Local Agents.
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center text-xs text-muted-foreground">
+              Public endpoints probed globally from Cloudflare Edge every 5 minutes.
+            </div>
+          )}
         </div>
 
         {groups.length > 0 && (
@@ -578,7 +663,12 @@ export function MonitorFormDialog({
                       <SelectItem value="http">HTTP / HTTPS</SelectItem>
                       <SelectItem value="tcp">TCP Socket</SelectItem>
                       <SelectItem value="ssl">SSL Certificate Only</SelectItem>
-                      <SelectItem value="domain">Domain Expiry Only</SelectItem>
+                      {runner === "cloud" && (
+                        <SelectItem value="domain">Domain Expiry Only</SelectItem>
+                      )}
+                      {runner === "agent" && (
+                        <SelectItem value="ping">ICMP Ping (LAN)</SelectItem>
+                      )}
                     </SelectContent>
                   </Select>
                 </div>

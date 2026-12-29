@@ -12,6 +12,7 @@ import type {
   CheckType,
   EngineDefaults,
   GroupConfig,
+  ProbeRunner,
   Role,
   SiteConfig,
 } from "@blip/shared";
@@ -54,6 +55,8 @@ export interface AccessConfig {
 export interface ResolvedSite extends SiteConfig {
   id: string;
   type: CheckType;
+  runner?: ProbeRunner;
+  agentId?: string;
   public: boolean;
   paused: boolean;
   /** ssl/domain are reduced to booleans ("enabled?"); the windows live below. */

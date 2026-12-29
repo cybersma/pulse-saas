@@ -386,7 +386,14 @@ export default function Sites() {
                   <TableRow key={site.id}>
                     <TableCell>
                       <Link to={`/sites/${site.id}`} className="group block min-w-0">
-                        <span className="font-medium group-hover:text-primary">{site.name}</span>
+                        <span className="inline-flex items-center gap-1.5 font-medium group-hover:text-primary">
+                          {site.name}
+                          {site.runner === "agent" && (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                              Local
+                            </span>
+                          )}
+                        </span>
                         <span className="block max-w-xs truncate text-xs text-muted-foreground">
                           {site.url}
                         </span>

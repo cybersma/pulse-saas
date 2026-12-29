@@ -195,6 +195,17 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
     const validated = validateSiteConfig(rawConfig);
     if (!validated.ok) return json({ error: validated.error }, 400);
 
+    if (validated.value.runner === "agent") {
+      const res: MonitorTestResult = {
+        ok: false,
+        status: "up",
+        responseTime: null,
+        error: "Local Agent monitors cannot be tested from Cloudflare Edge — save the monitor and your Local Agent will probe it automatically.",
+        checkedAt: iso(Date.now()),
+      };
+      return json(res);
+    }
+
     const workspaceId = sessionWorkspaceId(session!);
     const settings = await getWorkspaceSettings(env.DB, workspaceId);
     const defaults = { ...CONFIG.defaults, ...settings.defaults };

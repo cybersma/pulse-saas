@@ -15,20 +15,38 @@ import {
   Loader2,
   Save,
   Info,
+  Server,
+  RotateCw,
 } from "lucide-react";
-import { slugify, type ChannelRecord, type ChannelType, type GroupConfig, type Role, type WorkspaceSettings } from "@blip/shared";
+import {
+  slugify,
+  type AgentCreateResponse,
+  type AgentRecord,
+  type ChannelRecord,
+  type ChannelType,
+  type GroupConfig,
+  type Role,
+  type WorkspaceSettings,
+} from "@blip/shared";
 import { useSummary } from "@/lib/data";
 import {
+  createAgent,
+  deleteAgent,
   deleteChannel,
+  rotateAgentToken,
   saveWorkspaceSettings,
   testChannel,
+  updateAgent,
+  useAgents,
   useChannels,
   useWorkspaceSettings,
 } from "@/lib/api";
 import { useBrand } from "@/components/BrandProvider";
 import { PageHeader } from "@/components/PageHeader";
+import { AgentInstallDialog } from "@/components/AgentInstallDialog";
 import { ChannelFormDialog } from "@/components/ChannelFormDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { relativeTime } from "@/lib/format";
 import { useToast } from "@/components/ToastProvider";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -69,6 +87,11 @@ export default function Settings() {
     loading: channelsLoading,
     reload: reloadChannels,
   } = useChannels(auth.canManageConfig);
+  const {
+    data: agentsRes,
+    loading: agentsLoading,
+    reload: reloadAgents,
+  } = useAgents(auth.canManageConfig);
 
   useBrand(settings?.brand ?? summary?.brand);
 
@@ -102,6 +125,14 @@ export default function Settings() {
   const [deleteChannelTarget, setDeleteChannelTarget] = useState<ChannelRecord | null>(null);
   const [deletingChannel, setDeletingChannel] = useState(false);
   const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
+
+  // Local Agents state
+  const [newAgentName, setNewAgentName] = useState("");
+  const [creatingAgent, setCreatingAgent] = useState(false);
+  const [agentInstallPayload, setAgentInstallPayload] = useState<AgentCreateResponse | null>(null);
+  const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
+  const [deleteAgentTarget, setDeleteAgentTarget] = useState<AgentRecord | null>(null);
+  const [deletingAgent, setDeletingAgent] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -265,6 +296,91 @@ export default function Settings() {
     }
   }
 
+  async function handleCreateAgent(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = newAgentName.trim();
+    if (!trimmed) return;
+    setCreatingAgent(true);
+    try {
+      const created = await createAgent(trimmed);
+      setNewAgentName("");
+      setAgentInstallPayload(created);
+      reloadAgents();
+      toast({ tone: "success", title: `Created agent "${created.agent.name}"` });
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: "Could not create agent",
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setCreatingAgent(false);
+    }
+  }
+
+  async function handleToggleAgent(agent: AgentRecord, enabled: boolean) {
+    setBusyAgentId(agent.id);
+    try {
+      await updateAgent(agent.id, { enabled });
+      reloadAgents();
+      toast({
+        tone: "info",
+        title: enabled ? `Enabled "${agent.name}"` : `Disabled "${agent.name}"`,
+      });
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: "Could not update agent",
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setBusyAgentId(null);
+    }
+  }
+
+  async function handleRotateAgent(agent: AgentRecord) {
+    setBusyAgentId(agent.id);
+    try {
+      const rotated = await rotateAgentToken(agent.id);
+      setAgentInstallPayload(rotated);
+      reloadAgents();
+      toast({ tone: "success", title: `Rotated token for "${agent.name}"` });
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: "Could not rotate token",
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setBusyAgentId(null);
+    }
+  }
+
+  async function handleConfirmDeleteAgent() {
+    if (!deleteAgentTarget) return;
+    setDeletingAgent(true);
+    try {
+      await deleteAgent(deleteAgentTarget.id);
+      toast({ tone: "success", title: `Deleted agent "${deleteAgentTarget.name}"` });
+      setDeleteAgentTarget(null);
+      reloadAgents();
+    } catch (err) {
+      toast({
+        tone: "error",
+        title: "Could not delete agent",
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setDeletingAgent(false);
+    }
+  }
+
+  const agents = agentsRes?.agents ?? [];
+  const agentQuota = agentsRes?.quota;
+  const agentLimitReached =
+    agentQuota != null && agentQuota.limit !== null && agentQuota.used >= agentQuota.limit;
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+
   return (
     <div>
       <PageHeader
@@ -306,6 +422,17 @@ export default function Settings() {
             <Sliders className="size-3.5" />
             Defaults &amp; Access
           </TabsTrigger>
+          {auth.canManageConfig && (
+            <TabsTrigger value="agents" className="gap-1.5">
+              <Server className="size-3.5" />
+              Local Agents
+              {agents.length > 0 && (
+                <span className="ml-1 rounded-full bg-muted px-1.5 text-[10px]">
+                  {agents.length}
+                </span>
+              )}
+            </TabsTrigger>
+          )}
         </TabsList>
 
         {/* Tab 1: General & Branding */}
@@ -832,10 +959,177 @@ export default function Settings() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {/* Tab 5: Local Agents (Windows Server & Linux LAN probe runners) */}
+        {auth.canManageConfig && (
+          <TabsContent value="agents" className="space-y-6">
+            <Card>
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+                <div>
+                  <CardTitle>Local Agents (Private LAN)</CardTitle>
+                  <CardDescription>
+                    Lightweight outbound-only service for Windows Server and Linux to monitor
+                    internal HTTP, TCP, SSL, and ICMP Ping targets with no open firewall ports.
+                  </CardDescription>
+                </div>
+                {agentQuota && agentQuota.limit !== null && (
+                  <Badge variant="secondary" className="py-1 text-xs tabular-nums">
+                    {agentQuota.used} / {agentQuota.limit} agents
+                  </Badge>
+                )}
+              </CardHeader>
+              <CardContent className="space-y-5">
+                <form
+                  onSubmit={(e) => void handleCreateAgent(e)}
+                  className="flex flex-col gap-2 sm:flex-row sm:items-end"
+                >
+                  <div className="flex-1 space-y-1.5">
+                    <label htmlFor="new-agent-name" className="text-xs font-medium">
+                      Agent name
+                    </label>
+                    <Input
+                      id="new-agent-name"
+                      value={newAgentName}
+                      onChange={(e) => setNewAgentName(e.target.value)}
+                      placeholder="e.g. HQ Windows Server or Branch Linux Box"
+                      maxLength={80}
+                      disabled={agentLimitReached || creatingAgent}
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    disabled={agentLimitReached || creatingAgent || !newAgentName.trim()}
+                  >
+                    {creatingAgent ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Plus className="size-4" />
+                    )}
+                    Add Local Agent
+                  </Button>
+                </form>
+
+                {agentsLoading ? (
+                  <Skeleton className="h-28 w-full" />
+                ) : agents.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
+                    No local agents yet. Create one above to get a 1-line Windows PowerShell,
+                    silent MSI, or Linux systemd install command.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border rounded-lg border border-border">
+                    {agents.map((agent) => {
+                      const busy = busyAgentId === agent.id;
+                      const statusLabel = !agent.enabled
+                        ? "Disabled"
+                        : agent.online
+                          ? "Online"
+                          : agent.lastSeenAt
+                            ? "Offline"
+                            : "Pending";
+                      const badgeTone = !agent.enabled
+                        ? "bg-muted text-muted-foreground"
+                        : agent.online
+                          ? "bg-up-soft text-up"
+                          : agent.lastSeenAt
+                            ? "bg-degraded-soft text-degraded"
+                            : "bg-muted text-muted-foreground";
+                      return (
+                        <div
+                          key={agent.id}
+                          className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate font-medium">{agent.name}</span>
+                              <span
+                                className={cn(
+                                  "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                                  badgeTone,
+                                )}
+                              >
+                                {statusLabel}
+                              </span>
+                              <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                                {agent.tokenPrefix}
+                              </code>
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              {agent.hostname ? `${agent.hostname} · ` : ""}
+                              {agent.os ? `${agent.os} · ` : ""}
+                              {agent.version ? `v${agent.version} · ` : ""}
+                              {agent.monitorCount} assigned monitor
+                              {agent.monitorCount === 1 ? "" : "s"} ·{" "}
+                              {agent.lastSeenAt
+                                ? `Last seen ${relativeTime(agent.lastSeenAt)}`
+                                : "Waiting for first heartbeat"}
+                            </p>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-2">
+                            <Switch
+                              checked={agent.enabled}
+                              disabled={busy}
+                              onCheckedChange={(v) => void handleToggleAgent(agent, v)}
+                              aria-label={`Toggle ${agent.name}`}
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => void handleRotateAgent(agent)}
+                              title="Generate a new token and install commands"
+                            >
+                              {busy ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <RotateCw className="size-3.5" />
+                              )}
+                              Rotate token
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              disabled={busy}
+                              className="text-muted-foreground hover:text-down"
+                              onClick={() => setDeleteAgentTarget(agent)}
+                              aria-label={`Delete ${agent.name}`}
+                            >
+                              <Trash2 className="size-4" />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {origin && (
+                  <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground">
+                    <p className="mb-1.5 font-medium text-foreground">
+                      Installer script URLs for this workspace
+                    </p>
+                    <div className="space-y-1 font-mono text-[11px]">
+                      <p>Windows PowerShell: {origin}/agent/install.ps1</p>
+                      <p>Linux (systemd): {origin}/agent/install.sh</p>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
       </Tabs>
 
       {auth.canManageConfig && (
         <>
+          <AgentInstallDialog
+            open={agentInstallPayload !== null}
+            onClose={() => setAgentInstallPayload(null)}
+            payload={agentInstallPayload}
+          />
           <ChannelFormDialog
             open={channelDialogOpen}
             onClose={() => setChannelDialogOpen(false)}
@@ -852,6 +1146,16 @@ export default function Settings() {
             confirmLabel="Delete channel"
             destructive
             busy={deletingChannel}
+          />
+          <ConfirmDialog
+            open={deleteAgentTarget !== null}
+            onClose={() => setDeleteAgentTarget(null)}
+            onConfirm={() => void handleConfirmDeleteAgent()}
+            title={`Delete Local Agent "${deleteAgentTarget?.name ?? ""}"?`}
+            description="Its token will immediately stop working. Any monitors assigned exclusively to this agent will stop receiving reports until reassigned."
+            confirmLabel="Delete agent"
+            destructive
+            busy={deletingAgent}
           />
         </>
       )}

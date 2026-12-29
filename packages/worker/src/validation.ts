@@ -5,6 +5,8 @@
 
 import {
   slugify,
+  type AgentProbeReportItem,
+  type AgentReportRequest,
   type BrandConfig,
   type ChannelPublicSettings,
   type ChannelSecretInput,
@@ -16,14 +18,18 @@ import {
   type EventType,
   type GroupConfig,
   type JsonAssertion,
+  type ProbeRunner,
   type SiteConfig,
+  type SslInfo,
   type SslOption,
+  type Status,
   type WorkspaceSettings,
 } from "@blip/shared";
 
 export type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
-const CHECK_TYPES = new Set<CheckType>(["http", "tcp", "ssl", "domain"]);
+const CHECK_TYPES = new Set<CheckType>(["http", "tcp", "ssl", "domain", "ping"]);
+const STATUS_VALUES = new Set<Status>(["up", "down", "degraded"]);
 const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const CHANNEL_TYPES = new Set<ChannelType>(["telegram", "email", "discord", "slack", "webhook"]);
 const EVENT_TYPES = new Set<EventType>(["down", "up", "degraded", "ssl", "domain"]);
@@ -84,9 +90,23 @@ export function validateSiteConfig(raw: unknown): ValidationResult<SiteConfig> {
 
   const rawType = trimmedString(raw.type) ?? "http";
   if (!CHECK_TYPES.has(rawType as CheckType)) {
-    return { ok: false, error: "Check type must be one of http, tcp, ssl, or domain" };
+    return { ok: false, error: "Check type must be one of http, tcp, ssl, domain, or ping" };
   }
   const type = rawType as CheckType;
+
+  const rawRunner = trimmedString(raw.runner) ?? "cloud";
+  if (rawRunner !== "cloud" && rawRunner !== "agent") {
+    return { ok: false, error: "Probe runner must be either cloud or agent" };
+  }
+  const runner: ProbeRunner = rawRunner;
+  const agentId = runner === "agent" ? trimmedString(raw.agentId) : undefined;
+  if (agentId && agentId.length > 80) {
+    return { ok: false, error: "Agent ID must be 80 characters or fewer" };
+  }
+
+  if (type === "ping" && runner !== "agent") {
+    return { ok: false, error: "Ping monitors require a Local Agent runner" };
+  }
 
   const rawUrl = trimmedString(raw.url);
   if (!rawUrl) return { ok: false, error: "Target URL or host is required" };
@@ -95,7 +115,13 @@ export function validateSiteConfig(raw: unknown): ValidationResult<SiteConfig> {
   let url = rawUrl;
   let port: number | undefined;
 
-  if (type === "tcp") {
+  if (type === "ping") {
+    const cleaned = rawUrl.replace(/^[a-z]+:\/\//i, "").split("/")[0]?.trim() ?? "";
+    if (!cleaned || /\s/.test(cleaned)) {
+      return { ok: false, error: "Ping target must be a valid IP address or hostname" };
+    }
+    url = cleaned;
+  } else if (type === "tcp") {
     const portRes = boundedInt(raw.port, 1, 65535, "TCP port");
     if (!portRes.ok) return portRes;
     port = portRes.value;
@@ -140,6 +166,8 @@ export function validateSiteConfig(raw: unknown): ValidationResult<SiteConfig> {
     type,
     public: raw.public === undefined ? true : Boolean(raw.public),
     paused: Boolean(raw.paused),
+    ...(runner === "agent" ? { runner } : {}),
+    ...(agentId ? { agentId } : {}),
   };
 
   if (port !== undefined) config.port = port;
@@ -549,3 +577,100 @@ export function extractRequestedChannelId(raw: unknown): string | undefined {
 
 export type SslOptionInput = SslOption;
 export type DomainOptionInput = DomainOption;
+
+// ---------------------------------------------------------------------------
+// Local Agent validation
+// ---------------------------------------------------------------------------
+
+export function validateAgentName(raw: unknown): ValidationResult<string> {
+  const name = trimmedString(raw);
+  if (!name) return { ok: false, error: "Agent name is required" };
+  if (name.length > 80) return { ok: false, error: "Agent name must be 80 characters or fewer" };
+  return { ok: true, value: name };
+}
+
+function sanitizeSslInfo(raw: unknown): SslInfo | undefined {
+  if (!isRecord(raw)) return undefined;
+  const validTo = trimmedString(raw.validTo);
+  const daysRemaining = typeof raw.daysRemaining === "number" && Number.isFinite(raw.daysRemaining)
+    ? Math.floor(raw.daysRemaining)
+    : undefined;
+  if (!validTo || daysRemaining === undefined) return undefined;
+  const issuer = trimmedString(raw.issuer);
+  const subject = trimmedString(raw.subject);
+  return {
+    validTo,
+    daysRemaining,
+    ...(issuer ? { issuer: issuer.slice(0, 200) } : {}),
+    ...(subject ? { subject: subject.slice(0, 200) } : {}),
+    expiringSoon: Boolean(raw.expiringSoon),
+  };
+}
+
+export function validateAgentReport(raw: unknown): ValidationResult<AgentReportRequest> {
+  if (!isRecord(raw)) return { ok: false, error: "Agent report body must be a JSON object" };
+  if (!Array.isArray(raw.results)) {
+    return { ok: false, error: "Agent report must include a results array" };
+  }
+  if (raw.results.length > 50) {
+    return { ok: false, error: "At most 50 monitor results may be reported per request" };
+  }
+
+  const results: AgentProbeReportItem[] = [];
+  for (const item of raw.results) {
+    if (!isRecord(item)) return { ok: false, error: "Each result entry must be an object" };
+    const siteId = trimmedString(item.siteId);
+    if (!siteId || siteId.length > 100) {
+      return { ok: false, error: "Each result must include a valid siteId" };
+    }
+    const statusRaw = trimmedString(item.status) as Status | undefined;
+    if (!statusRaw || !STATUS_VALUES.has(statusRaw)) {
+      return { ok: false, error: `Invalid status for ${siteId}` };
+    }
+    let responseTime: number | null = null;
+    if (item.responseTime !== null && item.responseTime !== undefined) {
+      if (typeof item.responseTime !== "number" || !Number.isFinite(item.responseTime) || item.responseTime < 0) {
+        return { ok: false, error: `Invalid responseTime for ${siteId}` };
+      }
+      responseTime = Math.round(item.responseTime);
+    }
+    let httpStatus: number | undefined;
+    if (item.httpStatus !== undefined && item.httpStatus !== null) {
+      if (
+        typeof item.httpStatus !== "number" ||
+        !Number.isInteger(item.httpStatus) ||
+        item.httpStatus < 100 ||
+        item.httpStatus > 599
+      ) {
+        return { ok: false, error: `Invalid httpStatus for ${siteId}` };
+      }
+      httpStatus = item.httpStatus;
+    }
+    const error = trimmedString(item.error)?.slice(0, 500);
+    const checkedAt = trimmedString(item.checkedAt);
+    const ssl = sanitizeSslInfo(item.ssl);
+    results.push({
+      siteId,
+      status: statusRaw,
+      responseTime,
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      ...(error ? { error } : {}),
+      ...(ssl ? { ssl } : {}),
+      ...(checkedAt ? { checkedAt } : {}),
+    });
+  }
+
+  const hostname = trimmedString(raw.hostname)?.slice(0, 128);
+  const os = trimmedString(raw.os)?.slice(0, 64);
+  const version = trimmedString(raw.version)?.slice(0, 32);
+
+  return {
+    ok: true,
+    value: {
+      ...(hostname ? { hostname } : {}),
+      ...(os ? { os } : {}),
+      ...(version ? { version } : {}),
+      results,
+    },
+  };
+}

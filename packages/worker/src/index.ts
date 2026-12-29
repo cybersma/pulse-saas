@@ -11,6 +11,7 @@
  */
 
 import type { Incident, SiteHistory, Summary } from "@blip/shared";
+import { handleAgentRoutes } from "./agent-api.js";
 import { handleConfigApi } from "./api.js";
 import {
   clearCookie,
@@ -446,6 +447,21 @@ export default {
       }
       const result = await runChecksBatch(env, Date.now(), workspaceId);
       return jsonResponse({ ok: true, ...result });
+    }
+
+    // --- local agent installers & APIs (/agent/*, /api/agent/*, /api/agents*) ---
+    if (
+      path.startsWith("/agent/") ||
+      path === "/api/agents" ||
+      path.startsWith("/api/agents/") ||
+      path.startsWith("/api/agent/")
+    ) {
+      if (isStatusDomainRequest(request, env) || isDemoDomainRequest(request, env)) {
+        return jsonResponse({ error: "read-only public hostname" }, 403);
+      }
+      const agentRes = await handleAgentRoutes(request, path, env);
+      if (agentRes) return agentRes;
+      return jsonResponse({ error: "not found" }, 404);
     }
 
     // --- runtime configuration APIs (monitors, settings, channels) ---

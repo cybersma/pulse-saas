@@ -28,6 +28,11 @@ export function SiteCard({ site }: { site: SiteSummary }) {
               <h3 className="truncate font-semibold leading-tight tracking-tight group-hover:text-primary">
                 {site.name}
               </h3>
+              {site.runner === "agent" && (
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  Local
+                </span>
+              )}
               <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
             </div>
             <p className="mt-0.5 truncate text-xs text-muted-foreground">{site.url}</p>

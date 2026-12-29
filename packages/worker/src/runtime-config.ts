@@ -1,5 +1,7 @@
 import {
   DEFAULTS,
+  slugify,
+  type AgentRecord,
   type BrandConfig,
   type ChannelConfig,
   type ChannelPublicSettings,
@@ -82,15 +84,26 @@ export function workspaceMonitorLimit(env: Env): number | null {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
 }
 
+export function workspaceAgentLimit(env: Env): number | null {
+  const raw = env.PULSE_MAX_AGENTS;
+  if (!raw) return 3;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
 export function normalizeSite(
   raw: SiteConfig,
   fallbackId: string,
   defaults: Required<EngineDefaults> = CONFIG.defaults,
 ): ResolvedSite {
+  const runner = raw.runner === "agent" ? "agent" : "cloud";
+  const agentId = runner === "agent" && raw.agentId?.trim() ? raw.agentId.trim() : undefined;
   return {
     ...raw,
     id: raw.id?.trim() || fallbackId,
     type: raw.type ?? "http",
+    runner,
+    ...(agentId ? { agentId } : {}),
     public: raw.public ?? true,
     paused: raw.paused ?? false,
     ssl: raw.type === "ssl" ? true : !!raw.ssl,
@@ -694,4 +707,328 @@ export async function loadWorkspaceRuntimes(
     if (rt.config.sites.length > 0) runtimes.push(rt);
   }
   return runtimes;
+}
+
+// ---------------------------------------------------------------------------
+// Local Agents CRUD & Token Auth
+// ---------------------------------------------------------------------------
+
+interface AgentRow {
+  workspace_id: string;
+  agent_id: string;
+  name: string;
+  token_hash: string;
+  token_prefix: string;
+  hostname: string | null;
+  os: string | null;
+  version: string | null;
+  last_seen_at: string | null;
+  last_ip: string | null;
+  enabled: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export const AGENT_ONLINE_WINDOW_MS = 10 * 60 * 1000;
+
+export async function ensureAgentsTable(db: D1Database): Promise<void> {
+  await db.batch([
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS pulse_agents (
+        workspace_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        token_prefix TEXT NOT NULL,
+        hostname TEXT,
+        os TEXT,
+        version TEXT,
+        last_seen_at TEXT,
+        last_ip TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, agent_id)
+      )`,
+    ),
+    db.prepare(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_pulse_agents_token_hash
+       ON pulse_agents (token_hash)`,
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_pulse_agents_workspace
+       ON pulse_agents (workspace_id, enabled)`,
+    ),
+  ]);
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (const b of bytes) out += b.toString(16).padStart(2, "0");
+  return out;
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+export function generateAgentToken(): { raw: string; prefix: string } {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  const raw = `pla_${bytesToHex(bytes)}`;
+  const prefix = `${raw.slice(0, 10)}…${raw.slice(-4)}`;
+  return { raw, prefix };
+}
+
+function toAgentRecord(
+  row: AgentRow,
+  monitors: MonitorRecord[] = [],
+  nowMs: number = Date.now(),
+): AgentRecord {
+  const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : NaN;
+  const enabled = row.enabled === 1;
+  const online =
+    enabled && Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= AGENT_ONLINE_WINDOW_MS;
+  const monitorCount = monitors.filter(
+    (m) =>
+      m.enabled &&
+      m.config.runner === "agent" &&
+      (!m.config.agentId || m.config.agentId === row.agent_id),
+  ).length;
+
+  return {
+    id: row.agent_id,
+    name: row.name,
+    tokenPrefix: row.token_prefix,
+    ...(row.hostname ? { hostname: row.hostname } : {}),
+    ...(row.os ? { os: row.os } : {}),
+    ...(row.version ? { version: row.version } : {}),
+    ...(row.last_seen_at ? { lastSeenAt: row.last_seen_at } : {}),
+    online,
+    enabled,
+    monitorCount,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function listWorkspaceAgents(
+  db: D1Database,
+  workspaceId: string,
+  monitors?: MonitorRecord[],
+): Promise<AgentRecord[]> {
+  let rows: AgentRow[] = [];
+  try {
+    const res = await db
+      .prepare(
+        `SELECT workspace_id, agent_id, name, token_hash, token_prefix, hostname, os, version, last_seen_at, last_ip, enabled, created_at, updated_at
+         FROM pulse_agents
+         WHERE workspace_id = ?
+         ORDER BY created_at ASC, agent_id ASC`,
+      )
+      .bind(workspaceId)
+      .all<AgentRow>();
+    rows = res.results ?? [];
+  } catch {
+    return [];
+  }
+  const effectiveMonitors = monitors ?? (await listWorkspaceMonitors(db, workspaceId));
+  const nowMs = Date.now();
+  return rows.map((r) => toAgentRecord(r, effectiveMonitors, nowMs));
+}
+
+export async function getWorkspaceAgent(
+  db: D1Database,
+  workspaceId: string,
+  agentId: string,
+): Promise<AgentRecord | null> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT workspace_id, agent_id, name, token_hash, token_prefix, hostname, os, version, last_seen_at, last_ip, enabled, created_at, updated_at
+         FROM pulse_agents
+         WHERE workspace_id = ? AND agent_id = ?
+         LIMIT 1`,
+      )
+      .bind(workspaceId, agentId)
+      .first<AgentRow>();
+    if (!row) return null;
+    const monitors = await listWorkspaceMonitors(db, workspaceId);
+    return toAgentRecord(row, monitors);
+  } catch {
+    return null;
+  }
+}
+
+export async function createWorkspaceAgent(
+  db: D1Database,
+  workspaceId: string,
+  name: string,
+): Promise<{ agent: AgentRecord; token: string }> {
+  await ensureAgentsTable(db);
+  const existing = await listWorkspaceAgents(db, workspaceId, []);
+  const existingIds = new Set(existing.map((a) => a.id));
+  let agentId = slugify(name);
+  if (existingIds.has(agentId)) {
+    for (let i = 2; i < 1000; i++) {
+      const candidate = `${agentId}-${i}`;
+      if (!existingIds.has(candidate)) {
+        agentId = candidate;
+        break;
+      }
+    }
+  }
+  const { raw, prefix } = generateAgentToken();
+  const tokenHash = await sha256Hex(raw);
+  const now = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO pulse_agents (workspace_id, agent_id, name, token_hash, token_prefix, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+    )
+    .bind(workspaceId, agentId, name, tokenHash, prefix, now, now)
+    .run();
+
+  const monitors = await listWorkspaceMonitors(db, workspaceId);
+  const agent =
+    (await getWorkspaceAgent(db, workspaceId, agentId)) ??
+    toAgentRecord(
+      {
+        workspace_id: workspaceId,
+        agent_id: agentId,
+        name,
+        token_hash: tokenHash,
+        token_prefix: prefix,
+        hostname: null,
+        os: null,
+        version: null,
+        last_seen_at: null,
+        last_ip: null,
+        enabled: 1,
+        created_at: now,
+        updated_at: now,
+      },
+      monitors,
+    );
+  return { agent, token: raw };
+}
+
+export async function rotateWorkspaceAgentToken(
+  db: D1Database,
+  workspaceId: string,
+  agentId: string,
+): Promise<{ agent: AgentRecord; token: string } | null> {
+  await ensureAgentsTable(db);
+  const existing = await getWorkspaceAgent(db, workspaceId, agentId);
+  if (!existing) return null;
+  const { raw, prefix } = generateAgentToken();
+  const tokenHash = await sha256Hex(raw);
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `UPDATE pulse_agents
+       SET token_hash = ?, token_prefix = ?, updated_at = ?
+       WHERE workspace_id = ? AND agent_id = ?`,
+    )
+    .bind(tokenHash, prefix, now, workspaceId, agentId)
+    .run();
+  const updated = await getWorkspaceAgent(db, workspaceId, agentId);
+  if (!updated) return null;
+  return { agent: updated, token: raw };
+}
+
+export async function updateWorkspaceAgent(
+  db: D1Database,
+  workspaceId: string,
+  agentId: string,
+  patch: { name?: string; enabled?: boolean },
+): Promise<AgentRecord | null> {
+  await ensureAgentsTable(db);
+  const existing = await getWorkspaceAgent(db, workspaceId, agentId);
+  if (!existing) return null;
+  const name = patch.name ?? existing.name;
+  const enabled = patch.enabled === undefined ? existing.enabled : patch.enabled;
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `UPDATE pulse_agents
+       SET name = ?, enabled = ?, updated_at = ?
+       WHERE workspace_id = ? AND agent_id = ?`,
+    )
+    .bind(name, enabled ? 1 : 0, now, workspaceId, agentId)
+    .run();
+  return getWorkspaceAgent(db, workspaceId, agentId);
+}
+
+export async function deleteWorkspaceAgent(
+  db: D1Database,
+  workspaceId: string,
+  agentId: string,
+): Promise<boolean> {
+  await ensureAgentsTable(db);
+  const res = await db
+    .prepare("DELETE FROM pulse_agents WHERE workspace_id = ? AND agent_id = ?")
+    .bind(workspaceId, agentId)
+    .run();
+  return (res.meta?.changes ?? 0) > 0;
+}
+
+export async function authenticateAgentToken(
+  db: D1Database,
+  rawToken: string,
+): Promise<{ workspaceId: string; agentId: string; name: string } | null> {
+  if (!rawToken || !rawToken.startsWith("pla_")) return null;
+  const tokenHash = await sha256Hex(rawToken);
+  try {
+    const row = await db
+      .prepare(
+        `SELECT workspace_id, agent_id, name
+         FROM pulse_agents
+         WHERE token_hash = ? AND enabled = 1
+         LIMIT 1`,
+      )
+      .bind(tokenHash)
+      .first<{ workspace_id: string; agent_id: string; name: string }>();
+    if (!row) return null;
+    return {
+      workspaceId: row.workspace_id,
+      agentId: row.agent_id,
+      name: row.name,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function touchAgentHeartbeat(
+  db: D1Database,
+  workspaceId: string,
+  agentId: string,
+  meta: { hostname?: string; os?: string; version?: string; ip?: string },
+): Promise<void> {
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `UPDATE pulse_agents
+       SET last_seen_at = ?,
+           hostname = COALESCE(?, hostname),
+           os = COALESCE(?, os),
+           version = COALESCE(?, version),
+           last_ip = COALESCE(?, last_ip),
+           updated_at = ?
+       WHERE workspace_id = ? AND agent_id = ?`,
+    )
+    .bind(
+      now,
+      meta.hostname ?? null,
+      meta.os ?? null,
+      meta.version ?? null,
+      meta.ip ?? null,
+      now,
+      workspaceId,
+      agentId,
+    )
+    .run();
 }

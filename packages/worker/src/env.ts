@@ -14,6 +14,10 @@ export interface Env {
   PULSE_CONFIG_ENCRYPTION_KEY?: string;
   /** Optional monitor quota per workspace (defaults to 20 when unset). */
   PULSE_MAX_MONITORS?: string;
+  /** Optional Local Agent quota per workspace (defaults to 3 when unset). */
+  PULSE_MAX_AGENTS?: string;
+  /** GitHub repository (`owner/repo`) hosting Pulse Local Agent release binaries & MSI. */
+  PULSE_AGENT_RELEASE_REPO?: string;
   /** Cap raw history points kept per monitor (defaults to 288 = 24h @ 5 min for Free Plan). */
   PULSE_MAX_HISTORY_POINTS?: string;
   /** Soft cap on external fetch subrequests per scheduled run (defaults to 40 for Free Plan 50-subrequest limit). */

@@ -1,0 +1,79 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="CyberSMA Pulse Local Agent"
+    Manufacturer="CyberSMA"
+    Version="$(var.ProductVersion)"
+    UpgradeCode="8A64C12C-6A38-4F91-B5E7-9E2E68F4A201"
+    Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="PULSE_URL" Secure="yes" />
+    <Property Id="PULSE_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="POWERSHELLEXE" Value="powershell.exe" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="CyberSMAInstallDir" Name="CyberSMA">
+        <Directory Id="INSTALLFOLDER" Name="PulseAgent" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="CyberSMADataDir" Name="CyberSMA">
+        <Directory Id="DATAFOLDER" Name="PulseAgent" />
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="AgentComponents" Directory="INSTALLFOLDER">
+      <Component Id="PulseAgentExeComponent" Guid="D9128B6D-3071-409C-8B43-2C14B6F0C502" Bitness="always64">
+        <File Id="PulseAgentExe" Source="$(var.AgentBinary)" KeyPath="yes" />
+        <ServiceInstall
+          Id="PulseAgentService"
+          Type="ownProcess"
+          Name="CyberSMAPulseAgent"
+          DisplayName="CyberSMA Pulse Local Agent"
+          Description="Outbound-only LAN uptime probe agent for CyberSMA Pulse."
+          Start="auto"
+          Account="LocalSystem"
+          ErrorControl="normal"
+          Arguments="--config &quot;[DATAFOLDER]config.json&quot;"
+          Vital="yes" />
+        <ServiceControl
+          Id="PulseAgentServiceControl"
+          Name="CyberSMAPulseAgent"
+          Stop="both"
+          Remove="uninstall"
+          Wait="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="DataComponents" Directory="DATAFOLDER">
+      <Component Id="PulseAgentDataDirComponent" Guid="76B84F2A-7C91-4929-8C1B-2E2DA43C8911" Bitness="always64">
+        <CreateFolder />
+      </Component>
+    </ComponentGroup>
+
+    <CustomAction
+      Id="WriteConfigAndStartSetProp"
+      Property="WriteConfigAndStart"
+      Value="&quot;[POWERSHELLEXE]&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$d='[DATAFOLDER]'.TrimEnd('\'); New-Item -ItemType Directory -Force -Path $d | Out-Null; $cfg=@{serverUrl='[PULSE_URL]'.TrimEnd('/'); token='[PULSE_TOKEN]'; pollIntervalSec=300} | ConvertTo-Json; [IO.File]::WriteAllText((Join-Path $d 'config.json'), $cfg, (New-Object Text.UTF8Encoding($false))); icacls $d /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null; sc.exe failure CyberSMAPulseAgent reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null; Start-Service -Name CyberSMAPulseAgent -ErrorAction SilentlyContinue&quot;" />
+
+    <CustomAction
+      Id="WriteConfigAndStart"
+      BinaryRef="Wix4UtilCA_X64"
+      DllEntry="WixQuietExec64"
+      Execute="deferred"
+      Impersonate="no"
+      Return="check" />
+
+    <InstallExecuteSequence>
+      <Custom Action="WriteConfigAndStartSetProp" Before="WriteConfigAndStart" Condition="PULSE_URL AND PULSE_TOKEN AND NOT (REMOVE=&quot;ALL&quot;)" />
+      <Custom Action="WriteConfigAndStart" Before="InstallFinalize" Condition="PULSE_URL AND PULSE_TOKEN AND NOT (REMOVE=&quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+
+    <Feature Id="MainFeature" Title="CyberSMA Pulse Local Agent" Level="1">
+      <ComponentGroupRef Id="AgentComponents" />
+      <ComponentGroupRef Id="DataComponents" />
+    </Feature>
+  </Package>
+</Wix>

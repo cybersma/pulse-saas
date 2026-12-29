@@ -11,7 +11,10 @@
 // ---------------------------------------------------------------------------
 
 /** What kind of probe to run against a target. */
-export type CheckType = "http" | "ssl" | "domain" | "tcp";
+export type CheckType = "http" | "ssl" | "domain" | "tcp" | "ping";
+
+/** Where checks for a monitor execute: Cloudflare Edge ("cloud") or a LAN Local Agent ("agent"). */
+export type ProbeRunner = "cloud" | "agent";
 
 /** Resolved health of a target after a check run. */
 export type Status = "up" | "down" | "degraded";
@@ -114,6 +117,10 @@ export interface SiteConfig {
   notify?: string[];
   /** Show this site on the public status page. Defaults to true. */
   public?: boolean;
+  /** Where this monitor runs: "cloud" (default) or "agent" (LAN Local Agent). */
+  runner?: ProbeRunner;
+  /** Optional target agent id when runner === "agent" (empty = any workspace agent). */
+  agentId?: string;
   /** Free-form tags for filtering. */
   tags?: string[];
 }
@@ -364,6 +371,8 @@ export interface SiteSummary {
   description?: string;
   tags?: string[];
   public: boolean;
+  runner?: ProbeRunner;
+  agentId?: string;
   status: Status;
   paused?: boolean;
   responseTime: number | null;
@@ -511,4 +520,91 @@ export interface ChannelUpsertInput {
   minDownMinutes?: number;
   settings?: ChannelPublicSettings;
   secrets?: ChannelSecretInput;
+}
+
+// ---------------------------------------------------------------------------
+// Local Agent contracts (Windows Service / Linux systemd LAN probe runner)
+// ---------------------------------------------------------------------------
+
+export interface AgentRecord {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  hostname?: string;
+  os?: string;
+  version?: string;
+  lastSeenAt?: string;
+  online: boolean;
+  enabled: boolean;
+  monitorCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentInstallCommands {
+  windowsPowerShell: string;
+  windowsMsiUrl: string;
+  windowsMsiCommand: string;
+  linuxShell: string;
+  uninstallWindows: string;
+  uninstallLinux: string;
+}
+
+export interface AgentCreateResponse {
+  agent: AgentRecord;
+  token: string;
+  install: AgentInstallCommands;
+}
+
+export interface AgentListResponse {
+  workspaceId: string;
+  quota: { used: number; limit: number | null };
+  agents: AgentRecord[];
+}
+
+export interface AgentJobSite {
+  id: string;
+  name: string;
+  url: string;
+  type: CheckType;
+  port?: number;
+  method?: SiteConfig["method"];
+  expectedStatus?: number | number[];
+  keyword?: string;
+  keywordAbsent?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  expectJson?: JsonAssertion[];
+  followRedirects?: boolean;
+  verifyTls?: boolean;
+  timeoutMs: number;
+  degradedThresholdMs: number;
+  retries: number;
+  ssl?: boolean;
+  sslWarnDays?: number;
+}
+
+export interface AgentJobsResponse {
+  agentId: string;
+  workspaceId: string;
+  pollIntervalSec: number;
+  serverTime: string;
+  monitors: AgentJobSite[];
+}
+
+export interface AgentProbeReportItem {
+  siteId: string;
+  status: Status;
+  responseTime: number | null;
+  httpStatus?: number;
+  error?: string;
+  ssl?: SslInfo;
+  checkedAt?: string;
+}
+
+export interface AgentReportRequest {
+  hostname?: string;
+  os?: string;
+  version?: string;
+  results: AgentProbeReportItem[];
 }

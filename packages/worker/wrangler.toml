@@ -67,7 +67,7 @@ not_found_handling = "single-page-application"
 # Run the Worker BEFORE static assets for the data API, so /data/* is served
 # from D1 (live) and never shadowed by any bundled JSON. Other paths are served
 # directly from assets.
-run_worker_first = ["/api/*", "/__*", "/data/*", "/auth/*"]
+run_worker_first = ["/api/*", "/__*", "/data/*", "/auth/*", "/agent/*"]
 
 # Optional: how often (hours) to refresh the slow/rate-limited SSL + domain
 # probes. Defaults to 6h in code when unset.
@@ -84,3 +84,5 @@ PULSE_STATUS_HOSTNAME = "status.cybersma.org"
 PULSE_STATUS_WORKSPACE_ID = "cybersma-status"
 PULSE_DEMO_HOSTNAME = "pulse-demo.cybersma.org"
 PULSE_DEMO_WORKSPACE_ID = "cybersma-demo"
+PULSE_MAX_AGENTS = "3"
+PULSE_AGENT_RELEASE_REPO = "cybersma/pulse-saas"

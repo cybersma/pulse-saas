@@ -45,3 +45,31 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  agent-check:
+    name: Test & cross-compile Local Agent (Go)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/agent
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Tidy, vet & test
+        run: |
+          go mod tidy
+          go vet ./...
+          go test -v ./...
+
+      - name: Cross-compile Windows & Linux binaries
+        run: |
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X main.version=ci" -o /tmp/pulse-agent-windows-amd64.exe .
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags "-s -w -X main.version=ci" -o /tmp/pulse-agent-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -ldflags "-s -w -X main.version=ci" -o /tmp/pulse-agent-linux-arm64 .

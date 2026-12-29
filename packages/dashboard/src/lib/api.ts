@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
+  AgentCreateResponse,
+  AgentListResponse,
+  AgentRecord,
   ChannelRecord,
   ChannelUpsertInput,
   MonitorListResponse,
@@ -268,6 +271,81 @@ export function useChannels(enabled = true) {
     let active = true;
     setLoading(true);
     void fetchChannels()
+      .then((res) => {
+        if (!active) return;
+        setData(res);
+        setError(undefined);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err : new Error(String(err)));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [enabled, tick]);
+
+  return { data, loading, error, reload };
+}
+
+// ---------------------------------------------------------------------------
+// Local Agents API
+// ---------------------------------------------------------------------------
+
+export async function fetchAgents(): Promise<AgentListResponse> {
+  return apiRequest<AgentListResponse>("/api/agents");
+}
+
+export async function createAgent(name: string): Promise<AgentCreateResponse> {
+  return apiRequest<AgentCreateResponse>("/api/agents", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function updateAgent(
+  id: string,
+  patch: { name?: string; enabled?: boolean },
+): Promise<AgentRecord> {
+  const res = await apiRequest<{ agent: AgentRecord }>(
+    `/api/agents/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: JSON.stringify(patch) },
+  );
+  return res.agent;
+}
+
+export async function rotateAgentToken(id: string): Promise<AgentCreateResponse> {
+  return apiRequest<AgentCreateResponse>(
+    `/api/agents/${encodeURIComponent(id)}/rotate`,
+    { method: "POST" },
+  );
+}
+
+export async function deleteAgent(id: string): Promise<void> {
+  await apiRequest<{ ok: boolean }>(`/api/agents/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function useAgents(enabled = true) {
+  const [data, setData] = useState<AgentListResponse | null>(null);
+  const [loading, setLoading] = useState(enabled);
+  const [error, setError] = useState<Error | undefined>();
+  const [tick, setTick] = useState(0);
+
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+
+  useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    void fetchAgents()
       .then((res) => {
         if (!active) return;
         setData(res);

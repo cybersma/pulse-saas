@@ -100,6 +100,9 @@ async function buildSiteSummary(
     spark: stats.spark,
   };
 
+  if (site.runner === "agent") summary.runner = "agent";
+  if (site.agentId) summary.agentId = site.agentId;
+
   if (site.group) summary.group = site.group;
   if (site.description) summary.description = site.description;
   if (site.tags) summary.tags = site.tags;
@@ -219,6 +222,8 @@ export function buildSummaryFromMetrics(
       avgResponse24h: site.paused ? null : metric.avgResponse24h,
       spark: site.paused ? [] : metric.spark,
     };
+    if (site.runner === "agent") summary.runner = "agent";
+    if (site.agentId) summary.agentId = site.agentId;
     if (site.group) summary.group = site.group;
     if (site.description) summary.description = site.description;
     if (site.tags) summary.tags = site.tags;

@@ -10,6 +10,8 @@
  */
 
 import type {
+  AgentJobSite,
+  AgentReportRequest,
   DomainInfo,
   EngineDefaults,
   HistoryPoint,
@@ -66,6 +68,8 @@ const POINTS_PRUNE_INTERVAL_MS = MS_PER_DAY;
 const MAX_PROBE_CONCURRENCY = 5;
 const DEFAULT_FREE_HISTORY_POINTS = 288; // 24h at 5-minute intervals
 const DEFAULT_SUBREQUEST_BUDGET = 40; // stays safely under Free Plan 50-subrequest limit
+export const AGENT_OFFLINE_THRESHOLD_MS = 12 * 60 * 1000; // mark agent monitor down after 12m silence
+export const AGENT_POLL_INTERVAL_SEC = 300; // 5 minutes
 
 /** Unified per-monitor KV document combining incremental rollup and compact history. */
 export interface MonitorDataBlob {
@@ -420,6 +424,9 @@ export async function runChecksForWorkspace(
     return { sitesChecked: 0, subrequestsUsed: 0 };
   }
 
+  const cloudSites = dueSites.filter((site) => site.runner !== "agent");
+  const agentSites = dueSites.filter((site) => site.runner === "agent");
+
   // Respect subrequest budget when invoked inside a shared Free Plan tick.
   let remainingBudget = maxSubrequests;
   const results = new Map<string, SiteResult>();
@@ -427,8 +434,26 @@ export async function runChecksForWorkspace(
   const rawPointsToAppend: Array<{ siteId: string; status: Status; ms: number | null; c?: number; e?: string }> = [];
   let subrequestsUsed = 0;
 
-  // 2. Probe sites concurrently (bounded concurrency = 5) without blocking on D1.
-  await mapWithConcurrency(dueSites, MAX_PROBE_CONCURRENCY, async (site) => {
+  // 1b. Watchdog for Local Agent monitors: never probe from cloud; flag stale reports (>12m).
+  for (const site of agentSites) {
+    const ss = siteStateFor(state, site.id);
+    const lastMs = ss.lastChecked ? Date.parse(ss.lastChecked) : NaN;
+    if (Number.isFinite(lastMs) && now - lastMs > AGENT_OFFLINE_THRESHOLD_MS) {
+      const error = "Local agent offline (no report for >12m)";
+      ss.lastCheckBucket = checkBucket;
+      ss.responseTime = null;
+      ss.error = error;
+      results.set(site.id, { status: "down", error, ssl: ss.ssl, domain: ss.domain });
+      checkPoints.set(site.id, historyPoint("down", null, now, undefined, error));
+    }
+  }
+
+  if (cloudSites.length === 0 && results.size === 0) {
+    return { sitesChecked: 0, subrequestsUsed: 0 };
+  }
+
+  // 2. Probe cloud sites concurrently (bounded concurrency = 5) without blocking on D1.
+  await mapWithConcurrency(cloudSites, MAX_PROBE_CONCURRENCY, async (site) => {
     if (remainingBudget <= 0) return;
     const reserved = 1;
     remainingBudget -= reserved;
@@ -699,6 +724,17 @@ export async function runSingleMonitorCheck(
   const site = runtime.config.sites.find((s) => s.id === monitorId);
   if (!site) return null;
 
+  if (site.runner === "agent") {
+    await rebuildWorkspaceSummary(env, workspaceId, { now });
+    return {
+      ok: true,
+      status: "up",
+      responseTime: null,
+      error: "Monitored by Local Agent — updates on next agent check",
+      checkedAt: iso(now),
+    };
+  }
+
   const siteIds = runtime.config.sites.map((s) => s.id);
   const { state, incidents: prevIncidents, blobs } = await loadWorkspaceKvSnapshot(
     db,
@@ -818,4 +854,146 @@ export async function rebuildWorkspaceSummary(
     new Map<string, HistoryPoint>(),
     now,
   );
+}
+
+// ---------------------------------------------------------------------------
+// Local Agent job dispatch & report ingestion
+// ---------------------------------------------------------------------------
+
+/** Build the resolved monitor job list assigned to a specific Local Agent. */
+export function buildAgentJobSites(
+  runtime: WorkspaceRuntime,
+  agentId: string,
+  env: Env,
+): AgentJobSite[] {
+  const defaults = runtime.config.defaults;
+  return runtime.config.sites
+    .filter((site) => !site.paused && site.runner === "agent" && (!site.agentId || site.agentId === agentId))
+    .map((site) => {
+      const resolved = resolveSiteHeaders(site, env);
+      return {
+        id: site.id,
+        name: site.name,
+        url: site.url,
+        type: site.type,
+        ...(site.port !== undefined ? { port: site.port } : {}),
+        ...(site.method ? { method: site.method } : {}),
+        ...(site.expectedStatus !== undefined ? { expectedStatus: site.expectedStatus } : {}),
+        ...(site.keyword ? { keyword: site.keyword } : {}),
+        ...(site.keywordAbsent ? { keywordAbsent: site.keywordAbsent } : {}),
+        ...(resolved.headers ? { headers: resolved.headers } : {}),
+        ...(site.body ? { body: site.body } : {}),
+        ...(site.expectJson ? { expectJson: site.expectJson } : {}),
+        ...(site.followRedirects !== undefined ? { followRedirects: site.followRedirects } : {}),
+        ...(site.verifyTls !== undefined ? { verifyTls: site.verifyTls } : {}),
+        timeoutMs: site.timeoutMs ?? defaults.timeoutMs,
+        degradedThresholdMs: site.degradedThresholdMs ?? defaults.degradedThresholdMs,
+        retries: Math.min(site.retries ?? defaults.retries, 2),
+        ...(site.ssl ? { ssl: true, sslWarnDays: site.sslWarnDays ?? defaults.sslWarnDays } : {}),
+      };
+    });
+}
+
+export interface IngestAgentReportResult {
+  accepted: number;
+  pollIntervalSec: number;
+  monitors: AgentJobSite[];
+}
+
+/**
+ * Ingest probe results reported by a Local Agent, reusing the exact same
+ * reconcile + notify + single-batch D1 persistence pipeline as cloud checks.
+ */
+export async function ingestAgentReport(
+  env: Env,
+  workspaceId: string,
+  agentId: string,
+  report: AgentReportRequest,
+  now: number = Date.now(),
+): Promise<IngestAgentReportResult> {
+  const db = env.DB;
+  const runtime = await loadWorkspaceRuntime(db, workspaceId, configEncryptionKey(env));
+  const monitors = buildAgentJobSites(runtime, agentId, env);
+  const allowedIds = new Set(monitors.map((m) => m.id));
+
+  if (report.results.length === 0 || allowedIds.size === 0) {
+    return { accepted: 0, pollIntervalSec: AGENT_POLL_INTERVAL_SEC, monitors };
+  }
+
+  const siteIds = runtime.config.sites.map((s) => s.id);
+  const { state, incidents: prevIncidents, blobs } = await loadWorkspaceKvSnapshot(
+    db,
+    workspaceId,
+    siteIds,
+  );
+
+  const checkBucket = Math.floor(now / CHECK_BUCKET_MS);
+  const results = new Map<string, SiteResult>();
+  const checkPoints = new Map<string, HistoryPoint>();
+
+  for (const item of report.results) {
+    if (!allowedIds.has(item.siteId)) continue;
+    const ss = siteStateFor(state, item.siteId);
+    const checkedIso = item.checkedAt && Number.isFinite(Date.parse(item.checkedAt))
+      ? new Date(Date.parse(item.checkedAt)).toISOString()
+      : iso(now);
+
+    ss.lastChecked = checkedIso;
+    ss.lastCheckBucket = checkBucket;
+    ss.responseTime = item.responseTime;
+    if (item.httpStatus !== undefined) ss.httpStatus = item.httpStatus;
+    else delete ss.httpStatus;
+    if (item.error && item.status !== "up") ss.error = item.error;
+    else delete ss.error;
+    if (item.ssl) {
+      ss.ssl = item.ssl;
+      ss.sslRefreshedAt = now;
+    }
+
+    results.set(item.siteId, {
+      status: item.status,
+      ...(item.error && item.status !== "up" ? { error: item.error } : {}),
+      ssl: ss.ssl,
+      domain: ss.domain,
+    });
+    checkPoints.set(
+      item.siteId,
+      historyPoint(item.status, item.responseTime, now, item.httpStatus, item.error),
+    );
+  }
+
+  if (checkPoints.size === 0) {
+    return { accepted: 0, pollIntervalSec: AGENT_POLL_INTERVAL_SEC, monitors };
+  }
+
+  const checkedSites = runtime.config.sites.filter((s) => checkPoints.has(s.id));
+  const { incidents, state: nextState, events } = reconcile(prevIncidents, {
+    prevState: state,
+    results,
+    sites: checkedSites,
+    now,
+  });
+  const incidentsChanged = JSON.stringify(prevIncidents) !== JSON.stringify(incidents);
+
+  const sent = await dispatchNotifications(events, runtime.config.channels, nextState, env, now);
+  if (sent > 0) {
+    console.log(`agent notify: sent ${sent} alert(s) across ${events.length} event(s)`);
+  }
+
+  await persistWorkspaceSnapshot(
+    env,
+    runtime,
+    nextState,
+    incidents,
+    incidentsChanged,
+    blobs,
+    checkPoints,
+    now,
+  );
+
+  return {
+    accepted: checkPoints.size,
+    pollIntervalSec: AGENT_POLL_INTERVAL_SEC,
+    monitors,
+  };
 }
