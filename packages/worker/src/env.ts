@@ -6,6 +6,8 @@ export interface Env {
   ASSETS: Fetcher;
   /** R2 bucket hosting public Pulse Local Agent binaries, MSI, and checksums. */
   AGENT_RELEASES?: R2Bucket;
+  /** Cloudflare Service Binding to cybersma-platform for cross-SaaS events. */
+  PLATFORM_SERVICE?: Fetcher;
   /** How often (hours) to refresh the slow SSL + domain probes. Default 6. */
   SSL_REFRESH_HOURS?: string;
   /** HMAC key for signing Pulse session cookies (Worker secret). */

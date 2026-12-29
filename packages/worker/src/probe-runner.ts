@@ -580,6 +580,7 @@ export async function runChecksForWorkspace(
     subrequestsUsed += sent;
     console.log(`notify: sent ${sent} alert(s) across ${events.length} event(s)`);
   }
+  await emitPulseAutosEvents(env, workspaceId, events);
 
   // 4. Persist all monitor blobs + summary + state in ONE batched D1 query.
   await persistWorkspaceSnapshot(
@@ -979,6 +980,7 @@ export async function ingestAgentReport(
   if (sent > 0) {
     console.log(`agent notify: sent ${sent} alert(s) across ${events.length} event(s)`);
   }
+  await emitPulseAutosEvents(env, workspaceId, events);
 
   await persistWorkspaceSnapshot(
     env,
@@ -996,4 +998,58 @@ export async function ingestAgentReport(
     pollIntervalSec: AGENT_POLL_INTERVAL_SEC,
     monitors,
   };
+}
+
+async function emitPulseAutosEvents(
+  env: Env,
+  workspaceId: string,
+  events: readonly { type: string; siteId: string; siteName: string; url: string; group?: string; status?: string; detail?: string; durationMs?: number; at: string }[],
+): Promise<void> {
+  if (!events.length) return;
+  if (
+    !workspaceId
+    || workspaceId === "legacy"
+    || workspaceId === (env.PULSE_DEMO_WORKSPACE_ID || "cybersma-demo")
+    || workspaceId === (env.PULSE_STATUS_WORKSPACE_ID || "cybersma-status")
+  ) {
+    return;
+  }
+  const token = String(env.PLATFORM_SSO_SERVICE_TOKEN || env.PORTAL_SERVICE_TOKEN || "").trim();
+  if (!token || !env.PLATFORM_SERVICE?.fetch) return;
+  const target = "https://cybersma.org/api/internal/autos/events";
+  for (const ev of events) {
+    const eventType = ev.type === "down"
+      ? "pulse.monitor.down"
+      : ev.type === "up"
+        ? "pulse.monitor.recovered"
+        : "";
+    if (!eventType) continue;
+    try {
+      await env.PLATFORM_SERVICE.fetch(
+        new Request(target, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-portal-service-token": token,
+          },
+          body: JSON.stringify({
+            workspaceId,
+            eventType,
+            payload: {
+              siteId: ev.siteId,
+              siteName: ev.siteName,
+              url: ev.url,
+              group: ev.group || "",
+              status: ev.status || ev.type,
+              detail: ev.detail || "",
+              durationMs: ev.durationMs ?? null,
+              at: ev.at,
+            },
+          }),
+        }),
+      );
+    } catch {
+      // Never break monitor checks if Autos event ingest is unavailable.
+    }
+  }
 }

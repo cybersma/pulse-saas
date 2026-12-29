@@ -91,3 +91,7 @@ PULSE_DEMO_HOSTNAME = "pulse-demo.cybersma.org"
 PULSE_DEMO_WORKSPACE_ID = "cybersma-demo"
 PULSE_MAX_AGENTS = "3"
 PULSE_AGENT_RELEASE_REPO = "cybersma/pulse-saas"
+
+[[services]]
+binding = "PLATFORM_SERVICE"
+service = "cybersma-platform"
