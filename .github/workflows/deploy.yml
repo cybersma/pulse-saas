@@ -156,13 +156,11 @@ jobs:
         run: |
           $version = $env:RELEASE_TAG -replace '^v', ''
           $msiVersion = ($version -split '-')[0]
-          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
-            dotnet tool install --global wix
-          }
-          wix extension add -g WixToolset.Util.wixext
+          dotnet tool install --global wix --version 4.0.6
+          wix extension add -g WixToolset.Util.wixext/4.0.6
           $exePath = Resolve-Path "packages/agent/pulse-agent-windows-amd64.exe"
           wix build packages/agent/packaging/windows/pulse-agent.wxs `
-            -ext WixToolset.Util.wixext `
+            -ext WixToolset.Util.wixext/4.0.6 `
             -arch x64 `
             -d ProductVersion=$msiVersion `
             -d AgentBinary="$exePath" `
