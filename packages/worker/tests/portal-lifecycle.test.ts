@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("not available in vitest"); } }));
+import worker from "../src/index";
+import type { Env } from "../src/env";
 import {
   destroyPulseWorkspaceData,
   exportPulseWorkspaceSnapshot,
@@ -224,5 +227,48 @@ describe("pulse portal snapshot/destroy/restore", () => {
       openIncidents: 1,
       lastCheckedAt: Math.floor(Date.parse("2026-12-25T05:00:00.000Z") / 1000),
     });
+  });
+
+  it("exports scheduled handler and enforces BYOC_WORKSPACE_ID on portal snapshot/restore/destroy", async () => {
+    expect(typeof worker.scheduled).toBe("function");
+    const db = createMockPulseDb();
+    db.monitors.push({
+      workspace_id: "ws-byoc",
+      deployment_id: "d1",
+      monitor_id: "m1",
+      config_json: '{"url":"https://byoc.test"}',
+      enabled: 1,
+      created_at: "t",
+      updated_at: "t",
+    });
+    const env = {
+      DB: db as unknown as D1Database,
+      ASSETS: { fetch: async () => new Response("ok") } as unknown as Fetcher,
+      PORTAL_SERVICE_TOKEN: "tok-byoc",
+      BYOC_WORKSPACE_ID: "ws-byoc",
+    } as Env;
+    const headers = { "content-type": "application/json", "x-portal-service-token": "tok-byoc" };
+
+    const mismatch = await worker.fetch(
+      new Request("https://pulse.test/api/integrations/portal/snapshot", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ workspaceId: "ws-other" }),
+      }),
+      env,
+    );
+    expect(mismatch.status).toBe(403);
+
+    const matched = await worker.fetch(
+      new Request("https://pulse.test/api/integrations/portal/snapshot", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ workspaceId: "ws-byoc" }),
+      }),
+      env,
+    );
+    expect(matched.status).toBe(200);
+    const body = (await matched.json()) as { hasData: boolean };
+    expect(body.hasData).toBe(true);
   });
 });

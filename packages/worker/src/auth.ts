@@ -256,7 +256,8 @@ export async function verifyPlatformSsoToken(
     throw new Error(body.error || body.message || "SSO token không hợp lệ hoặc đã hết hạn");
   }
   if (!email || !workspaceId) throw new Error("SSO không cung cấp email/workspace");
-  if (env.CYBERSMA_WORKSPACE_ID && env.CYBERSMA_WORKSPACE_ID !== workspaceId) {
+  const pinnedWorkspaceId = (env.BYOC_WORKSPACE_ID || env.CYBERSMA_WORKSPACE_ID || "").trim();
+  if (pinnedWorkspaceId && pinnedWorkspaceId !== workspaceId) {
     throw new Error("Tài khoản không thuộc workspace của Pulse này");
   }
   return {

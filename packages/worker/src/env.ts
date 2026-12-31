@@ -39,6 +39,9 @@ export interface Env {
   PORTAL_SERVICE_TOKEN?: string;
   /** Optional deployment workspace guard for a dedicated Pulse hostname. */
   CYBERSMA_WORKSPACE_ID?: string;
+  /** Optional BYOC workspace isolation guard (when running in customer Cloudflare account). */
+  BYOC_MODE?: string;
+  BYOC_WORKSPACE_ID?: string;
   /** Optional comma-separated hostname(s) that serve a standalone public status page at `/`. */
   PULSE_STATUS_HOSTNAME?: string;
   /** Workspace ID served on PULSE_STATUS_HOSTNAME (defaults to "cybersma-status"). */

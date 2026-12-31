@@ -125,10 +125,11 @@ export function resolveRequestWorkspace(
   session: Session | null,
   env: Env,
 ): { workspaceId: string; statusDomainOnly: boolean; demoMode: boolean } {
+  const pinnedWorkspaceId = (env.BYOC_WORKSPACE_ID || env.CYBERSMA_WORKSPACE_ID || "").trim();
   if (isStatusDomainRequest(request, env)) {
     const workspaceId =
       env.PULSE_STATUS_WORKSPACE_ID?.trim() ||
-      env.CYBERSMA_WORKSPACE_ID?.trim() ||
+      pinnedWorkspaceId ||
       "cybersma-status";
     return { workspaceId, statusDomainOnly: true, demoMode: false };
   }
@@ -137,7 +138,7 @@ export function resolveRequestWorkspace(
     return { workspaceId, statusDomainOnly: false, demoMode: true };
   }
   return {
-    workspaceId: session?.workspaceId || env.CYBERSMA_WORKSPACE_ID || "legacy",
+    workspaceId: session?.workspaceId || pinnedWorkspaceId || "legacy",
     statusDomainOnly: false,
     demoMode: false,
   };
@@ -224,6 +225,18 @@ async function serveData(
 }
 
 export default {
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<void> {
+    const pinnedWorkspaceId = (env.BYOC_WORKSPACE_ID || env.CYBERSMA_WORKSPACE_ID || "").trim() || undefined;
+    const task = runChecksBatch(env, Date.now(), pinnedWorkspaceId).catch(err => {
+      console.error("pulse scheduled check failed:", err instanceof Error ? err.message : err);
+    });
+    ctx.waitUntil(task);
+  },
+
   async queue(
     batch: MessageBatch<{
       type?: string;
@@ -260,7 +273,8 @@ export default {
       const isPublicDedicatedHost = statusDomainOnly || demoMode;
       const effectiveSession = isPublicDedicatedHost ? null : scopedSession;
 
-      if (tenantSlug && !effectiveSession && !env.CYBERSMA_WORKSPACE_ID) {
+      const pinnedWs = (env.BYOC_WORKSPACE_ID || env.CYBERSMA_WORKSPACE_ID || "").trim();
+      if (tenantSlug && !effectiveSession && !pinnedWs) {
         return jsonAuth(meBody(null, false, false, false, false));
       }
 
@@ -385,6 +399,10 @@ export default {
       }
       try {
         const body = (await request.json().catch(() => ({}))) as { workspaceId?: unknown };
+        const pinnedWs = (env.BYOC_WORKSPACE_ID || "").trim();
+        if (pinnedWs && String(body.workspaceId || "").trim() !== pinnedWs) {
+          return jsonResponse({ error: "Token BYOC không khớp workspace" }, 403);
+        }
         const result = await exportPulseWorkspaceSnapshot(env.DB, body.workspaceId);
         return jsonResponse({ ok: true, status: "ok", product: "website-monitoring", ...result });
       } catch (err) {
@@ -398,6 +416,10 @@ export default {
       }
       try {
         const body = (await request.json().catch(() => ({}))) as { workspaceId?: unknown };
+        const pinnedWs = (env.BYOC_WORKSPACE_ID || "").trim();
+        if (pinnedWs && String(body.workspaceId || "").trim() !== pinnedWs) {
+          return jsonResponse({ error: "Token BYOC không khớp workspace" }, 403);
+        }
         const result = await destroyPulseWorkspaceData(env.DB, body.workspaceId);
         return jsonResponse({ ok: true, status: "ok", product: "website-monitoring", deleted: true, ...result });
       } catch (err) {
@@ -411,6 +433,10 @@ export default {
       }
       try {
         const body = (await request.json().catch(() => ({}))) as { workspaceId?: unknown; snapshot?: unknown };
+        const pinnedWs = (env.BYOC_WORKSPACE_ID || "").trim();
+        if (pinnedWs && String(body.workspaceId || "").trim() !== pinnedWs) {
+          return jsonResponse({ error: "Token BYOC không khớp workspace" }, 403);
+        }
         if (!body.snapshot) {
           return jsonResponse({ error: "Thiếu dữ liệu snapshot hợp lệ" }, 400);
         }
@@ -519,7 +545,8 @@ export default {
       const { workspaceId, statusDomainOnly, demoMode } = resolveRequestWorkspace(request, scopedSession, env);
       const effectiveSession = statusDomainOnly || demoMode ? null : scopedSession;
 
-      if (tenantSlug && !effectiveSession && !env.CYBERSMA_WORKSPACE_ID) {
+      const pinnedWs = (env.BYOC_WORKSPACE_ID || env.CYBERSMA_WORKSPACE_ID || "").trim();
+      if (tenantSlug && !effectiveSession && !pinnedWs) {
         return jsonResponse({ error: "unauthorized" }, 401);
       }
       const isAnonGet = !effectiveSession && request.method === "GET";
