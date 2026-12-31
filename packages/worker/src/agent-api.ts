@@ -32,6 +32,7 @@ import {
   buildAgentJobSites,
   ingestAgentReport,
 } from "./probe-runner.js";
+import { isWorkspaceUnlimitedSaasLimits } from "./usage-reporter.js";
 import {
   authenticateAgentToken,
   configEncryptionKey,
@@ -531,11 +532,12 @@ export async function handleAgentRoutes(
     if (request.method === "GET") {
       const monitors = await listWorkspaceMonitors(env.DB, workspaceId);
       const agents = await listWorkspaceAgents(env.DB, workspaceId, monitors);
+      const unlimited = await isWorkspaceUnlimitedSaasLimits(env, workspaceId);
       const body: AgentListResponse = {
         workspaceId,
         quota: {
           used: agents.length,
-          limit: workspaceAgentLimit(env),
+          limit: unlimited ? null : workspaceAgentLimit(env),
         },
         agents,
       };
@@ -550,7 +552,8 @@ export async function handleAgentRoutes(
       if (!nameRes.ok) return json({ error: nameRes.error }, 400);
 
       const existing = await listWorkspaceAgents(env.DB, workspaceId, []);
-      const limit = workspaceAgentLimit(env);
+      const unlimited = await isWorkspaceUnlimitedSaasLimits(env, workspaceId);
+      const limit = unlimited ? null : workspaceAgentLimit(env);
       if (limit !== null && existing.length >= limit) {
         return json(
           { error: `Local Agent limit reached (${existing.length}/${limit}). Delete an unused agent first.` },

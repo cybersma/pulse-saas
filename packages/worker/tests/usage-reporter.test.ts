@@ -4,6 +4,7 @@ import {
   WorkspaceUsageBuffer,
   ensureWorkspaceQuotaAllowed,
   isTrackableWorkspaceId,
+  isWorkspaceUnlimitedSaasLimits,
   reportWorkspaceUsageImmediate,
   resolveUsageIngestConfig,
   resolveUsageStatusUrl,
@@ -171,5 +172,21 @@ describe("pulse usage reporter", () => {
       throw new Error("network down");
     });
     expect(await ensureWorkspaceQuotaAllowed(env, "ws_fail_open", failingStatus as unknown as typeof fetch, 1000)).toBe(true);
+  });
+
+  it("caches unlimitedSaasLimits flag from /api/internal/usage/status", async () => {
+    sharedPulseUsageBuffer.resetCache();
+    const env = baseEnv({
+      PLATFORM_SSO_VERIFY_URL: "https://cybersma.org/api/internal/pulse/sso/verify",
+      PORTAL_SERVICE_TOKEN: "pulse-tok",
+    });
+    const fetchMock = vi.fn(async (url: string) => {
+      const wsId = new URL(url).searchParams.get("workspaceId");
+      return new Response(JSON.stringify({ ok: true, guardrail: { allowed: true }, unlimitedSaasLimits: wsId === "ws_vip" }), { status: 200 });
+    });
+    expect(await isWorkspaceUnlimitedSaasLimits(env, "ws_vip", fetchMock as unknown as typeof fetch, 5000)).toBe(true);
+    expect(await isWorkspaceUnlimitedSaasLimits(env, "ws_vip", fetchMock as unknown as typeof fetch, 10_000)).toBe(true);
+    expect(await isWorkspaceUnlimitedSaasLimits(env, "ws_std", fetchMock as unknown as typeof fetch, 5000)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

@@ -17,6 +17,7 @@ import { CONFIG } from "./config.js";
 import type { Env } from "./env.js";
 import { sendChannel, type NotifyEvent } from "./notify.js";
 import { probeSiteOnce, rebuildWorkspaceSummary, runSingleMonitorCheck } from "./probe-runner.js";
+import { isWorkspaceUnlimitedSaasLimits } from "./usage-reporter.js";
 import {
   configEncryptionKey,
   deleteMonitor,
@@ -99,12 +100,13 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
                 public: m.config.public ?? true,
               }),
             );
+      const unlimited = await isWorkspaceUnlimitedSaasLimits(env, workspaceId);
       const body: MonitorListResponse = {
         workspaceId,
         ...(session.workspaceSlug ? { workspaceSlug: session.workspaceSlug } : {}),
         quota: {
           used: allMonitors.length,
-          limit: workspaceMonitorLimit(env),
+          limit: unlimited ? null : workspaceMonitorLimit(env),
         },
         monitors: visible,
       };
@@ -132,7 +134,8 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
           : validated.value.id;
 
       const isUpdate = requestedId ? existingIds.has(requestedId) : false;
-      const limit = workspaceMonitorLimit(env);
+      const unlimited = await isWorkspaceUnlimitedSaasLimits(env, workspaceId);
+      const limit = unlimited ? null : workspaceMonitorLimit(env);
       if (!isUpdate && limit !== null && existing.length >= limit) {
         return json(
           { error: `Monitor limit reached (${existing.length}/${limit}). Delete an unused monitor or upgrade your plan.` },

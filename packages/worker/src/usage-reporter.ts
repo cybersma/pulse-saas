@@ -152,7 +152,13 @@ export async function ensureWorkspaceQuotaAllowed(
       signal: controller.signal,
     });
     if (!response.ok) return true;
-    const body = (await response.json?.().catch(() => null)) as { guardrail?: { allowed?: boolean } } | null;
+    const body = (await response.json?.().catch(() => null)) as {
+      guardrail?: { allowed?: boolean };
+      unlimitedSaasLimits?: boolean;
+    } | null;
+    if (typeof body?.unlimitedSaasLimits === "boolean") {
+      sharedPulseUsageBuffer.setUnlimited(workspaceId, body.unlimitedSaasLimits, 60_000, nowMs);
+    }
     if (typeof body?.guardrail?.allowed === "boolean") {
       sharedPulseUsageBuffer.setBlocked(workspaceId, !body.guardrail.allowed, DEFAULT_BLOCKED_TTL_MS, nowMs);
       return body.guardrail.allowed;
@@ -169,6 +175,7 @@ export class WorkspaceUsageBuffer {
   private readonly pending = new Map<string, BufferedUsage>();
   private readonly blockedUntil = new Map<string, number>();
   private readonly allowedUntil = new Map<string, number>();
+  private readonly unlimitedCache = new Map<string, { value: boolean; expiresAt: number }>();
   private readonly maxRequests: number;
   private readonly maxD1WriteRows: number;
   private readonly maxAgeMs: number;
@@ -182,7 +189,32 @@ export class WorkspaceUsageBuffer {
   resetCache(): void {
     this.blockedUntil.clear();
     this.allowedUntil.clear();
+    this.unlimitedCache.clear();
     this.pending.clear();
+  }
+
+  getUnlimited(workspaceId?: string | null, nowMs = Date.now()): boolean | null {
+    if (!isTrackableWorkspaceId(workspaceId)) return null;
+    const entry = this.unlimitedCache.get(workspaceId.trim());
+    if (!entry) return null;
+    if (nowMs >= entry.expiresAt) {
+      this.unlimitedCache.delete(workspaceId.trim());
+      return null;
+    }
+    return entry.value;
+  }
+
+  setUnlimited(
+    workspaceId: string | undefined | null,
+    value: boolean,
+    ttlMs = 60_000,
+    nowMs = Date.now(),
+  ): void {
+    if (!isTrackableWorkspaceId(workspaceId)) return;
+    this.unlimitedCache.set(workspaceId.trim(), {
+      value: Boolean(value),
+      expiresAt: nowMs + Math.max(1_000, ttlMs),
+    });
   }
 
   hasFreshAllowance(workspaceId?: string | null, nowMs = Date.now()): boolean {
@@ -300,3 +332,48 @@ export class WorkspaceUsageBuffer {
 }
 
 export const sharedPulseUsageBuffer = new WorkspaceUsageBuffer();
+
+export async function isWorkspaceUnlimitedSaasLimits(
+  env: Env,
+  workspaceId: string | undefined | null,
+  fetchImpl: typeof fetch = fetch,
+  nowMs = Date.now(),
+): Promise<boolean> {
+  if (!isTrackableWorkspaceId(workspaceId)) return false;
+  const cached = sharedPulseUsageBuffer.getUnlimited(workspaceId, nowMs);
+  if (cached !== null) return cached;
+
+  const config = resolveUsageIngestConfig(env);
+  if (!config) return false;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), INGEST_TIMEOUT_MS);
+  try {
+    const statusUrl = new URL(resolveUsageStatusUrl(config));
+    statusUrl.searchParams.set("workspaceId", workspaceId.trim());
+    statusUrl.searchParams.set("productCode", "website-monitoring");
+    const response = await fetchImpl(statusUrl.toString(), {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        "X-Portal-Service-Token": config.token,
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) return false;
+    const body = (await response.json?.().catch(() => null)) as {
+      unlimitedSaasLimits?: boolean;
+      guardrail?: { allowed?: boolean };
+    } | null;
+    if (typeof body?.guardrail?.allowed === "boolean") {
+      sharedPulseUsageBuffer.setBlocked(workspaceId, !body.guardrail.allowed, DEFAULT_BLOCKED_TTL_MS, nowMs);
+    }
+    const value = Boolean(body?.unlimitedSaasLimits);
+    sharedPulseUsageBuffer.setUnlimited(workspaceId, value, 60_000, nowMs);
+    return value;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
