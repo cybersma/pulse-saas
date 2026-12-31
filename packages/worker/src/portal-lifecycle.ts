@@ -69,10 +69,11 @@ export interface PulseWorkspaceSnapshot {
   product: "website-monitoring";
   workspaceId: string;
   exportedAt: string;
-  counts: { monitors: number; settings: number; channels: number };
+  counts: { monitors: number; settings: number; channels: number; heartbeatTokens?: number };
   monitors: Array<Record<string, unknown>>;
   settings: Array<Record<string, unknown>>;
   channels: Array<Record<string, unknown>>;
+  heartbeatTokens?: Array<Record<string, unknown>>;
 }
 
 export async function exportPulseWorkspaceSnapshot(
@@ -83,11 +84,11 @@ export async function exportPulseWorkspaceSnapshot(
   hasData: boolean;
   sizeBytes: number;
   checksum: string;
-  counts: { monitors: number; settings: number; channels: number };
+  counts: { monitors: number; settings: number; channels: number; heartbeatTokens?: number };
   snapshot: PulseWorkspaceSnapshot;
 }> {
   const workspaceId = assertDestructibleWorkspaceId(rawWorkspaceId);
-  const [monitors, settings, channels] = await Promise.all([
+  const [monitors, settings, channels, heartbeatTokens] = await Promise.all([
     safeAll<Record<string, unknown>>(
       db,
       `SELECT deployment_id, monitor_id, config_json, enabled, created_at, updated_at
@@ -106,12 +107,19 @@ export async function exportPulseWorkspaceSnapshot(
        FROM pulse_notification_channels WHERE workspace_id = ?`,
       [workspaceId],
     ),
+    safeAll<Record<string, unknown>>(
+      db,
+      `SELECT token_hash, monitor_id, token_enc, created_at, updated_at
+       FROM pulse_heartbeat_tokens WHERE workspace_id = ?`,
+      [workspaceId],
+    ),
   ]);
 
   const counts = {
     monitors: monitors.length,
     settings: settings.length,
     channels: channels.length,
+    ...(heartbeatTokens.length > 0 ? { heartbeatTokens: heartbeatTokens.length } : {}),
   };
   const snapshot: PulseWorkspaceSnapshot = {
     format: PULSE_BACKUP_FORMAT,
@@ -123,6 +131,7 @@ export async function exportPulseWorkspaceSnapshot(
     monitors,
     settings,
     channels,
+    ...(heartbeatTokens.length > 0 ? { heartbeatTokens } : {}),
   };
   const json = JSON.stringify(snapshot);
   const sizeBytes = new TextEncoder().encode(json).byteLength;
@@ -148,6 +157,7 @@ export async function destroyPulseWorkspaceData(
   deletedRows += await safeRun(db, "DELETE FROM pulse_monitor_configs WHERE workspace_id = ?", [workspaceId]);
   deletedRows += await safeRun(db, "DELETE FROM pulse_workspace_settings WHERE workspace_id = ?", [workspaceId]);
   deletedRows += await safeRun(db, "DELETE FROM pulse_notification_channels WHERE workspace_id = ?", [workspaceId]);
+  deletedRows += await safeRun(db, "DELETE FROM pulse_heartbeat_tokens WHERE workspace_id = ?", [workspaceId]);
   return { workspaceId, deletedRows };
 }
 
@@ -168,11 +178,13 @@ export async function restorePulseWorkspaceSnapshot(
   const monitors = Array.isArray(snapshot.monitors) ? snapshot.monitors : [];
   const settings = Array.isArray(snapshot.settings) ? snapshot.settings : [];
   const channels = Array.isArray(snapshot.channels) ? snapshot.channels : [];
+  const heartbeatTokens = Array.isArray(snapshot.heartbeatTokens) ? snapshot.heartbeatTokens : [];
   const nowIso = new Date().toISOString();
 
   await safeRun(db, "DELETE FROM pulse_monitor_configs WHERE workspace_id = ?", [workspaceId]);
   await safeRun(db, "DELETE FROM pulse_workspace_settings WHERE workspace_id = ?", [workspaceId]);
   await safeRun(db, "DELETE FROM pulse_notification_channels WHERE workspace_id = ?", [workspaceId]);
+  await safeRun(db, "DELETE FROM pulse_heartbeat_tokens WHERE workspace_id = ?", [workspaceId]);
   await safeRun(db, "DELETE FROM kv WHERE k LIKE ?", [`${workspaceId}:%`]);
 
   for (const row of settings) {
@@ -229,6 +241,25 @@ export async function restorePulseWorkspaceSnapshot(
         String(row.config_json ?? "{}"),
         row.secrets_enc === null || row.secrets_enc === undefined ? null : String(row.secrets_enc),
         Number(row.enabled ?? 1) ? 1 : 0,
+        String(row.created_at ?? nowIso),
+        String(row.updated_at ?? nowIso),
+      )
+      .run();
+  }
+
+  for (const row of heartbeatTokens) {
+    if (!row.token_hash || !row.monitor_id || !row.token_enc) continue;
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO pulse_heartbeat_tokens
+         (token_hash, workspace_id, monitor_id, token_enc, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        String(row.token_hash),
+        workspaceId,
+        String(row.monitor_id),
+        String(row.token_enc),
         String(row.created_at ?? nowIso),
         String(row.updated_at ?? nowIso),
       )

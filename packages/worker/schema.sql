@@ -102,3 +102,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_pulse_agents_token_hash
   ON pulse_agents (token_hash);
 CREATE INDEX IF NOT EXISTS idx_pulse_agents_workspace
   ON pulse_agents (workspace_id, enabled);
+
+-- Backup Heartbeat opaque token lookup table.
+CREATE TABLE IF NOT EXISTS pulse_heartbeat_tokens (
+  token_hash TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  monitor_id TEXT NOT NULL,
+  token_enc TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pulse_heartbeat_workspace_monitor
+  ON pulse_heartbeat_tokens (workspace_id, monitor_id);

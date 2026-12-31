@@ -109,6 +109,8 @@ func ProbeOne(ctx context.Context, job MonitorJob) ProbeResult {
 			last = ProbeSSL(ctx, job)
 		case "ping":
 			last = ProbePing(ctx, job)
+		case "snmp":
+			last = ProbeSNMP(ctx, job)
 		default:
 			last = ProbeHTTP(ctx, job)
 		}

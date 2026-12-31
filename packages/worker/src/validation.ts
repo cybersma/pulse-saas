@@ -17,9 +17,17 @@ import {
   type EngineDefaults,
   type EventType,
   type GroupConfig,
+  type HeartbeatConfig,
   type JsonAssertion,
+  type MetricValue,
+  type MonitorMetrics,
   type ProbeRunner,
   type SiteConfig,
+  type SnmpConfig,
+  type SnmpOidRule,
+  type SnmpOperator,
+  type SnmpPreset,
+  type SnmpVersion,
   type SslInfo,
   type SslOption,
   type Status,
@@ -28,7 +36,11 @@ import {
 
 export type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
-const CHECK_TYPES = new Set<CheckType>(["http", "tcp", "ssl", "domain", "ping"]);
+const CHECK_TYPES = new Set<CheckType>(["http", "tcp", "ssl", "domain", "ping", "snmp", "heartbeat"]);
+const SNMP_PRESETS = new Set<SnmpPreset>(["network_device", "ups", "nas_server", "printer", "custom_oid"]);
+const SNMP_VERSIONS = new Set<SnmpVersion>(["2c", "1"]);
+const SNMP_OPERATORS = new Set<SnmpOperator>(["gt", "gte", "lt", "lte", "eq", "neq", "contains"]);
+const SNMP_OID_RE = /^\.?[0-9]+(?:\.[0-9]+){2,}$/;
 const STATUS_VALUES = new Set<Status>(["up", "down", "degraded"]);
 const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const CHANNEL_TYPES = new Set<ChannelType>(["telegram", "email", "discord", "slack", "webhook"]);
@@ -90,15 +102,15 @@ export function validateSiteConfig(raw: unknown): ValidationResult<SiteConfig> {
 
   const rawType = trimmedString(raw.type) ?? "http";
   if (!CHECK_TYPES.has(rawType as CheckType)) {
-    return { ok: false, error: "Check type must be one of http, tcp, ssl, domain, or ping" };
+    return { ok: false, error: "Check type must be one of http, tcp, ssl, domain, ping, snmp, or heartbeat" };
   }
   const type = rawType as CheckType;
 
-  const rawRunner = trimmedString(raw.runner) ?? "cloud";
+  const rawRunner = trimmedString(raw.runner) ?? (type === "snmp" ? "agent" : "cloud");
   if (rawRunner !== "cloud" && rawRunner !== "agent") {
     return { ok: false, error: "Probe runner must be either cloud or agent" };
   }
-  const runner: ProbeRunner = rawRunner;
+  const runner: ProbeRunner = type === "heartbeat" ? "cloud" : rawRunner;
   const agentId = runner === "agent" ? trimmedString(raw.agentId) : undefined;
   if (agentId && agentId.length > 80) {
     return { ok: false, error: "Agent ID must be 80 characters or fewer" };
@@ -107,18 +119,28 @@ export function validateSiteConfig(raw: unknown): ValidationResult<SiteConfig> {
   if (type === "ping" && runner !== "agent") {
     return { ok: false, error: "Ping monitors require a Local Agent runner" };
   }
+  if (type === "snmp" && runner !== "agent") {
+    return { ok: false, error: "SNMP monitors require a Local Agent runner" };
+  }
 
-  const rawUrl = trimmedString(raw.url);
+  const rawUrl = trimmedString(raw.url) ?? (type === "heartbeat" ? `heartbeat://${slugify(name)}` : undefined);
   if (!rawUrl) return { ok: false, error: "Target URL or host is required" };
   if (rawUrl.length > 2048) return { ok: false, error: "URL must be 2048 characters or fewer" };
 
   let url = rawUrl;
   let port: number | undefined;
 
-  if (type === "ping") {
+  if (type === "heartbeat") {
+    url = rawUrl.startsWith("heartbeat://") ? rawUrl : `heartbeat://${slugify(name)}`;
+  } else if (type === "ping" || type === "snmp") {
     const cleaned = rawUrl.replace(/^[a-z]+:\/\//i, "").split("/")[0]?.trim() ?? "";
     if (!cleaned || /\s/.test(cleaned)) {
-      return { ok: false, error: "Ping target must be a valid IP address or hostname" };
+      return {
+        ok: false,
+        error: type === "snmp"
+          ? "SNMP target must be a valid IP address or hostname"
+          : "Ping target must be a valid IP address or hostname",
+      };
     }
     url = cleaned;
   } else if (type === "tcp") {
@@ -316,6 +338,115 @@ export function validateSiteConfig(raw: unknown): ValidationResult<SiteConfig> {
 
   const tags = stringList(raw.tags, 20, 40);
   if (tags) config.tags = tags;
+
+  if (type === "snmp") {
+    const rawSnmp = isRecord(raw.snmp) ? raw.snmp : {};
+    const rawVersion = trimmedString(rawSnmp.version) ?? "2c";
+    if (!SNMP_VERSIONS.has(rawVersion as SnmpVersion)) {
+      return { ok: false, error: "SNMP version must be 2c or 1" };
+    }
+    const snmpPortRes = boundedInt(rawSnmp.port, 1, 65535, "SNMP port");
+    if (!snmpPortRes.ok) return snmpPortRes;
+
+    const rawPreset = trimmedString(rawSnmp.preset) ?? "network_device";
+    if (!SNMP_PRESETS.has(rawPreset as SnmpPreset)) {
+      return {
+        ok: false,
+        error: "SNMP preset must be network_device, ups, nas_server, printer, or custom_oid",
+      };
+    }
+    const preset = rawPreset as SnmpPreset;
+
+    const snmp: SnmpConfig = {
+      version: rawVersion as SnmpVersion,
+      port: snmpPortRes.value ?? 161,
+      preset,
+    };
+
+    const community = typeof rawSnmp.community === "string" ? rawSnmp.community.trim() : "";
+    if (community) {
+      if (community.length > 128) {
+        return { ok: false, error: "SNMP community string must be 128 characters or fewer" };
+      }
+      snmp.community = community;
+    }
+
+    for (const field of [
+      ["cpuWarnPct", "CPU warning (%)"],
+      ["memWarnPct", "Memory warning (%)"],
+      ["diskWarnPct", "Disk warning (%)"],
+      ["diskCritPct", "Disk critical (%)"],
+      ["batteryWarnPct", "Battery warning (%)"],
+    ] as const) {
+      const r = boundedInt(rawSnmp[field[0]], 1, 100, field[1]);
+      if (!r.ok) return r;
+      if (r.value !== undefined) snmp[field[0]] = r.value;
+    }
+
+    if (Array.isArray(rawSnmp.oids)) {
+      const oids: SnmpOidRule[] = [];
+      for (const item of rawSnmp.oids) {
+        if (!isRecord(item)) continue;
+        const oid = trimmedString(item.oid);
+        if (!oid) continue;
+        if (!SNMP_OID_RE.test(oid) || oid.length > 128) {
+          return { ok: false, error: `Invalid SNMP OID: ${oid}` };
+        }
+        if (oids.length >= 15) {
+          return { ok: false, error: "At most 15 custom SNMP OIDs are supported" };
+        }
+        const rule: SnmpOidRule = { oid };
+        const label = trimmedString(item.label);
+        if (label) rule.label = label.slice(0, 64);
+        if (item.operator !== undefined && item.operator !== "") {
+          const op = String(item.operator).trim();
+          if (!SNMP_OPERATORS.has(op as SnmpOperator)) {
+            return { ok: false, error: `Unsupported SNMP operator: ${op}` };
+          }
+          rule.operator = op as SnmpOperator;
+        }
+        if (typeof item.warnValue === "number" && Number.isFinite(item.warnValue)) {
+          rule.warnValue = item.warnValue;
+        } else if (typeof item.warnValue === "string" && item.warnValue.trim()) {
+          rule.warnValue = item.warnValue.trim().slice(0, 64);
+        }
+        if (typeof item.critValue === "number" && Number.isFinite(item.critValue)) {
+          rule.critValue = item.critValue;
+        } else if (typeof item.critValue === "string" && item.critValue.trim()) {
+          rule.critValue = item.critValue.trim().slice(0, 64);
+        }
+        oids.push(rule);
+      }
+      if (oids.length > 0) snmp.oids = oids;
+    }
+
+    if (preset === "custom_oid" && (!snmp.oids || snmp.oids.length === 0)) {
+      return { ok: false, error: "Custom OID preset requires at least one valid SNMP OID" };
+    }
+
+    config.snmp = snmp;
+    config.ssl = false;
+    config.domain = false;
+  }
+
+  if (type === "heartbeat") {
+    const rawHb = isRecord(raw.heartbeat) ? raw.heartbeat : {};
+    const intervalRes = boundedInt(rawHb.expectedIntervalSec, 60, 2_592_000, "Expected interval (sec)");
+    if (!intervalRes.ok) return intervalRes;
+    const graceRes = boundedInt(rawHb.gracePeriodSec, 0, 86_400, "Grace period (sec)");
+    if (!graceRes.ok) return graceRes;
+    const minBytesRes = boundedInt(rawHb.minBytes, 0, 1_000_000_000_000_000, "Minimum backup size (bytes)");
+    if (!minBytesRes.ok) return minBytesRes;
+
+    const hb: HeartbeatConfig = {
+      expectedIntervalSec: intervalRes.value ?? 86_400,
+      gracePeriodSec: graceRes.value ?? 1_800,
+      ...(minBytesRes.value !== undefined && minBytesRes.value > 0 ? { minBytes: minBytesRes.value } : {}),
+    };
+    config.heartbeat = hb;
+    config.ssl = false;
+    config.domain = false;
+  }
 
   const notify = stringList(raw.notify, 20, 64);
   if (notify) config.notify = notify;
@@ -607,6 +738,29 @@ function sanitizeSslInfo(raw: unknown): SslInfo | undefined {
   };
 }
 
+function sanitizeMetrics(raw: unknown): MonitorMetrics | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: MonitorMetrics = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(raw)) {
+    const key = rawKey.trim().slice(0, 48);
+    if (!key) continue;
+    let val: MetricValue | undefined;
+    if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+      val = Math.round(rawVal * 100) / 100;
+    } else if (typeof rawVal === "boolean") {
+      val = rawVal;
+    } else if (typeof rawVal === "string") {
+      val = rawVal.trim().slice(0, 120);
+    }
+    if (val === undefined) continue;
+    out[key] = val;
+    count += 1;
+    if (count >= 20) break;
+  }
+  return count > 0 ? out : undefined;
+}
+
 export function validateAgentReport(raw: unknown): ValidationResult<AgentReportRequest> {
   if (!isRecord(raw)) return { ok: false, error: "Agent report body must be a JSON object" };
   if (!Array.isArray(raw.results)) {
@@ -649,6 +803,7 @@ export function validateAgentReport(raw: unknown): ValidationResult<AgentReportR
     const error = trimmedString(item.error)?.slice(0, 500);
     const checkedAt = trimmedString(item.checkedAt);
     const ssl = sanitizeSslInfo(item.ssl);
+    const metrics = sanitizeMetrics(item.metrics);
     results.push({
       siteId,
       status: statusRaw,
@@ -656,6 +811,7 @@ export function validateAgentReport(raw: unknown): ValidationResult<AgentReportR
       ...(httpStatus !== undefined ? { httpStatus } : {}),
       ...(error ? { error } : {}),
       ...(ssl ? { ssl } : {}),
+      ...(metrics ? { metrics } : {}),
       ...(checkedAt ? { checkedAt } : {}),
     });
   }

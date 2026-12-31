@@ -5,9 +5,13 @@ import {
   Globe,
   Code2,
   Server,
+  Radio,
+  HeartPulse,
   Play,
   Plus,
   Trash2,
+  Copy,
+  Check,
   Loader2,
   CheckCircle2,
   AlertTriangle,
@@ -21,6 +25,10 @@ import type {
   MonitorTestResult,
   ProbeRunner,
   SiteConfig,
+  SnmpOidRule,
+  SnmpOperator,
+  SnmpPreset,
+  SnmpVersion,
 } from "@blip/shared";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -58,6 +66,29 @@ interface MonitorFormDialogProps {
   groups?: GroupConfig[];
   onSaved?: (monitor: MonitorRecord) => void;
 }
+
+interface SnmpOidRow {
+  oid: string;
+  label: string;
+  operator: SnmpOperator;
+  warnValue: string;
+  critValue: string;
+}
+
+const SNMP_PRESETS: Array<{ value: SnmpPreset; label: string }> = [
+  { value: "network_device", label: "Switch / Router / Firewall" },
+  { value: "ups", label: "UPS (Battery / Power)" },
+  { value: "nas_server", label: "NAS / Server (CPU/RAM/Disk)" },
+  { value: "printer", label: "Network Printer (Toner)" },
+  { value: "custom_oid", label: "Custom OID Rules" },
+];
+
+const HEARTBEAT_INTERVAL_PRESETS = [
+  { label: "1h", sec: 3600 },
+  { label: "6h", sec: 21600 },
+  { label: "24h", sec: 86400 },
+  { label: "7d", sec: 604800 },
+];
 
 const HTTP_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
 
@@ -127,6 +158,26 @@ export function MonitorFormDialog({
   const [sslWarnDays, setSslWarnDays] = useState("");
   const [domainWarnDays, setDomainWarnDays] = useState("");
 
+  // SNMP fields
+  const [snmpVersion, setSnmpVersion] = useState<SnmpVersion>("2c");
+  const [snmpPort, setSnmpPort] = useState("161");
+  const [snmpPreset, setSnmpPreset] = useState<SnmpPreset>("network_device");
+  const [snmpCommunity, setSnmpCommunity] = useState("");
+  const [snmpCommunityHint, setSnmpCommunityHint] = useState<string | undefined>();
+  const [snmpCpuWarn, setSnmpCpuWarn] = useState("85");
+  const [snmpMemWarn, setSnmpMemWarn] = useState("85");
+  const [snmpDiskWarn, setSnmpDiskWarn] = useState("85");
+  const [snmpDiskCrit, setSnmpDiskCrit] = useState("95");
+  const [snmpBatWarn, setSnmpBatWarn] = useState("30");
+  const [snmpOids, setSnmpOids] = useState<SnmpOidRow[]>([]);
+
+  // Heartbeat fields
+  const [hbIntervalSec, setHbIntervalSec] = useState("86400");
+  const [hbGraceSec, setHbGraceSec] = useState("1800");
+  const [hbMinMb, setHbMinMb] = useState("");
+  const [hbPingToken, setHbPingToken] = useState<string | undefined>();
+  const [copiedPingUrl, setCopiedPingUrl] = useState(false);
+
   // Form state
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -187,10 +238,38 @@ export function MonitorFormDialog({
           ? c.domain.warnDays.join(", ")
           : "",
       );
+      setSnmpVersion(c.snmp?.version === "1" ? "1" : "2c");
+      setSnmpPort(String(c.snmp?.port ?? 161));
+      setSnmpPreset(c.snmp?.preset ?? "network_device");
+      setSnmpCommunity("");
+      setSnmpCommunityHint(c.snmp?.communityHint);
+      setSnmpCpuWarn(String(c.snmp?.cpuWarnPct ?? 85));
+      setSnmpMemWarn(String(c.snmp?.memWarnPct ?? 85));
+      setSnmpDiskWarn(String(c.snmp?.diskWarnPct ?? 85));
+      setSnmpDiskCrit(String(c.snmp?.diskCritPct ?? 95));
+      setSnmpBatWarn(String(c.snmp?.batteryWarnPct ?? 30));
+      setSnmpOids(
+        (c.snmp?.oids ?? []).map((r) => ({
+          oid: r.oid,
+          label: r.label ?? "",
+          operator: r.operator ?? "gte",
+          warnValue: r.warnValue !== undefined ? String(r.warnValue) : "",
+          critValue: r.critValue !== undefined ? String(r.critValue) : "",
+        })),
+      );
+      setHbIntervalSec(String(c.heartbeat?.expectedIntervalSec ?? 86400));
+      setHbGraceSec(String(c.heartbeat?.gracePeriodSec ?? 1800));
+      setHbMinMb(
+        c.heartbeat?.minBytes && c.heartbeat.minBytes > 0
+          ? String(Math.round((c.heartbeat.minBytes / (1024 * 1024)) * 100) / 100)
+          : "",
+      );
+      setHbPingToken(c.heartbeat?.pingToken);
+      setCopiedPingUrl(false);
       // Open advanced section automatically if monitor uses advanced features.
       setAdvancedOpen(
         Boolean(
-          (c.type && c.type !== "http") ||
+          (c.type && c.type !== "http" && c.type !== "snmp" && c.type !== "heartbeat") ||
             c.method ||
             c.expectedStatus !== undefined ||
             c.keyword ||
@@ -230,15 +309,32 @@ export function MonitorFormDialog({
       setDegradedThresholdMs("");
       setSslWarnDays("");
       setDomainWarnDays("");
+      setSnmpVersion("2c");
+      setSnmpPort("161");
+      setSnmpPreset("network_device");
+      setSnmpCommunity("");
+      setSnmpCommunityHint(undefined);
+      setSnmpCpuWarn("85");
+      setSnmpMemWarn("85");
+      setSnmpDiskWarn("85");
+      setSnmpDiskCrit("95");
+      setSnmpBatWarn("30");
+      setSnmpOids([]);
+      setHbIntervalSec("86400");
+      setHbGraceSec("1800");
+      setHbMinMb("");
+      setHbPingToken(undefined);
+      setCopiedPingUrl(false);
       setAdvancedOpen(false);
     }
   }, [open, initial, prefill]);
 
-  function applyPreset(preset: "website" | "api" | "tcp") {
+  function applyPreset(preset: "website" | "api" | "tcp" | "snmp" | "heartbeat") {
     setError(null);
     setTestResult(null);
     if (preset === "website") {
       setType("http");
+      setRunner("cloud");
       setMethod("GET");
       setExpectedStatus("");
       setSslEnabled(true);
@@ -246,29 +342,47 @@ export function MonitorFormDialog({
       setAdvancedOpen(false);
     } else if (preset === "api") {
       setType("http");
+      setRunner("cloud");
       setMethod("GET");
       setExpectedStatus("200");
       setSslEnabled(true);
       setDegradedThresholdMs("1000");
       setAdvancedOpen(true);
-    } else {
+    } else if (preset === "tcp") {
       setType("tcp");
       setPort("5432");
       setSslEnabled(false);
       setDomainEnabled(false);
       setAdvancedOpen(true);
+    } else if (preset === "snmp") {
+      setType("snmp");
+      setRunner("agent");
+      setSnmpPort("161");
+      setSnmpVersion("2c");
+      setSnmpPreset("network_device");
+      setSslEnabled(false);
+      setDomainEnabled(false);
+      setAdvancedOpen(false);
+    } else {
+      setType("heartbeat");
+      setRunner("cloud");
+      setSslEnabled(false);
+      setDomainEnabled(false);
+      setAdvancedOpen(false);
     }
   }
 
   function buildConfig(): SiteConfig {
+    const effectiveRunner: ProbeRunner =
+      type === "heartbeat" ? "cloud" : type === "snmp" ? "agent" : runner;
     const config: SiteConfig = {
       name: name.trim(),
-      url: url.trim(),
+      url: type === "heartbeat" ? (url.trim() || `heartbeat://${name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-")}`) : url.trim(),
       type,
       public: isPublic,
       paused,
-      ...(runner === "agent" ? { runner: "agent" } : {}),
-      ...(runner === "agent" && agentId ? { agentId } : {}),
+      ...(effectiveRunner === "agent" ? { runner: "agent" } : {}),
+      ...(effectiveRunner === "agent" && agentId ? { agentId } : {}),
     };
 
     if (group) config.group = group;
@@ -331,6 +445,49 @@ export function MonitorFormDialog({
         .filter((n) => Number.isInteger(n) && n > 0);
       config.domain = days.length > 0 ? { warnDays: days } : true;
     } else {
+      config.domain = false;
+    }
+
+    if (type === "snmp") {
+      const oids: SnmpOidRule[] = snmpOids
+        .filter((r) => r.oid.trim())
+        .map((r) => {
+          const rule: SnmpOidRule = { oid: r.oid.trim(), operator: r.operator };
+          if (r.label.trim()) rule.label = r.label.trim();
+          if (r.warnValue.trim()) {
+            rule.warnValue = Number.isNaN(Number(r.warnValue)) ? r.warnValue.trim() : Number(r.warnValue);
+          }
+          if (r.critValue.trim()) {
+            rule.critValue = Number.isNaN(Number(r.critValue)) ? r.critValue.trim() : Number(r.critValue);
+          }
+          return rule;
+        });
+      config.snmp = {
+        version: snmpVersion,
+        port: Number(snmpPort) || 161,
+        preset: snmpPreset,
+        ...(snmpCommunity.trim() ? { community: snmpCommunity.trim() } : {}),
+        ...(Number(snmpCpuWarn) > 0 ? { cpuWarnPct: Number(snmpCpuWarn) } : {}),
+        ...(Number(snmpMemWarn) > 0 ? { memWarnPct: Number(snmpMemWarn) } : {}),
+        ...(Number(snmpDiskWarn) > 0 ? { diskWarnPct: Number(snmpDiskWarn) } : {}),
+        ...(Number(snmpDiskCrit) > 0 ? { diskCritPct: Number(snmpDiskCrit) } : {}),
+        ...(Number(snmpBatWarn) > 0 ? { batteryWarnPct: Number(snmpBatWarn) } : {}),
+        ...(oids.length > 0 ? { oids } : {}),
+      };
+      config.ssl = false;
+      config.domain = false;
+    }
+
+    if (type === "heartbeat") {
+      const minMbNum = Number(hbMinMb);
+      config.heartbeat = {
+        expectedIntervalSec: Math.max(60, Math.round(Number(hbIntervalSec) || 86400)),
+        gracePeriodSec: Math.max(0, Math.round(Number(hbGraceSec) || 0)),
+        ...(Number.isFinite(minMbNum) && minMbNum > 0
+          ? { minBytes: Math.round(minMbNum * 1024 * 1024) }
+          : {}),
+      };
+      config.ssl = false;
       config.domain = false;
     }
 
@@ -405,12 +562,14 @@ export function MonitorFormDialog({
             type="button"
             variant="outline"
             onClick={() => void handleTest()}
-            disabled={saving || testing || runner === "agent"}
+            disabled={saving || testing || runner === "agent" || type === "heartbeat" || type === "snmp"}
             className="mr-auto"
             title={
-              runner === "agent"
-                ? "Local Agent monitors are probed from your private network after saving"
-                : undefined
+              type === "heartbeat"
+                ? "Backup Heartbeat monitors are passive — save to get your ping URL"
+                : runner === "agent" || type === "snmp"
+                  ? "Local Agent monitors are probed from your private network after saving"
+                  : undefined
             }
           >
             {testing ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
@@ -458,11 +617,29 @@ export function MonitorFormDialog({
               <Server className="size-3.5" />
               TCP Port
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={type === "snmp" ? "secondary" : "outline"}
+              onClick={() => applyPreset("snmp")}
+            >
+              <Radio className="size-3.5" />
+              SNMP (LAN)
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={type === "heartbeat" ? "secondary" : "outline"}
+              onClick={() => applyPreset("heartbeat")}
+            >
+              <HeartPulse className="size-3.5" />
+              Backup Heartbeat
+            </Button>
           </div>
         )}
 
         {/* Simple mode fields */}
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className={cn("grid gap-4", type === "heartbeat" ? "sm:grid-cols-1" : "sm:grid-cols-2")}>
           <div className="space-y-1.5">
             <label htmlFor="m-name" className="text-xs font-medium text-foreground">
               Monitor name <span className="text-down">*</span>
@@ -473,40 +650,289 @@ export function MonitorFormDialog({
               maxLength={100}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Main Website"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="m-url" className="text-xs font-medium text-foreground">
-              {type === "tcp"
-                ? "Host or host:port"
-                : type === "ping"
-                  ? "IP address or hostname"
-                  : "Target URL"}{" "}
-              <span className="text-down">*</span>
-            </label>
-            <Input
-              id="m-url"
-              required
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
               placeholder={
-                type === "ping"
-                  ? "192.168.1.1"
-                  : type === "tcp"
-                    ? runner === "agent"
-                      ? "192.168.1.10:1433"
-                      : "db.example.com:5432"
-                    : runner === "agent"
-                      ? "http://192.168.1.20:8080/health"
-                      : "https://example.com"
+                type === "heartbeat"
+                  ? "e.g. Synology Nightly Backup"
+                  : type === "snmp"
+                    ? "e.g. Core Switch Floor 1"
+                    : "e.g. Main Website"
               }
             />
           </div>
+
+          {type !== "heartbeat" && (
+            <div className="space-y-1.5">
+              <label htmlFor="m-url" className="text-xs font-medium text-foreground">
+                {type === "tcp"
+                  ? "Host or host:port"
+                  : type === "ping" || type === "snmp"
+                    ? "IP address or hostname"
+                    : "Target URL"}{" "}
+                <span className="text-down">*</span>
+              </label>
+              <Input
+                id="m-url"
+                required
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder={
+                  type === "ping" || type === "snmp"
+                    ? "192.168.1.1"
+                    : type === "tcp"
+                      ? runner === "agent"
+                        ? "192.168.1.10:1433"
+                        : "db.example.com:5432"
+                      : runner === "agent"
+                        ? "http://192.168.1.20:8080/health"
+                        : "https://example.com"
+                }
+              />
+            </div>
+          )}
         </div>
 
+        {/* Dedicated SNMP configuration panel */}
+        {type === "snmp" && (
+          <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <Radio className="size-3.5 text-primary" />
+              SNMP Configuration (runs via Local Agent over UDP)
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium">Device preset</label>
+                <Select value={snmpPreset} onValueChange={(v) => setSnmpPreset(v as SnmpPreset)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SNMP_PRESETS.map((p) => (
+                      <SelectItem key={p.value} value={p.value}>
+                        {p.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium">Version</label>
+                  <Select value={snmpVersion} onValueChange={(v) => setSnmpVersion(v as SnmpVersion)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="2c">SNMPv2c</SelectItem>
+                      <SelectItem value="1">SNMPv1</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="snmp-port" className="text-xs font-medium">UDP Port</label>
+                  <Input
+                    id="snmp-port"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={snmpPort}
+                    onChange={(e) => setSnmpPort(e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor="snmp-comm" className="text-xs font-medium">
+                  Community string {snmpCommunityHint && <span className="text-muted-foreground">(saved: {snmpCommunityHint})</span>}
+                </label>
+                <Input
+                  id="snmp-comm"
+                  type="password"
+                  value={snmpCommunity}
+                  onChange={(e) => setSnmpCommunity(e.target.value)}
+                  placeholder={snmpCommunityHint ? "Leave blank to keep existing" : "public"}
+                />
+              </div>
+              {(snmpPreset === "network_device" || snmpPreset === "nas_server") && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1.5">
+                    <label htmlFor="snmp-cpu" className="text-xs font-medium">CPU warn %</label>
+                    <Input id="snmp-cpu" type="number" min={1} max={100} value={snmpCpuWarn} onChange={(e) => setSnmpCpuWarn(e.target.value)} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="snmp-mem" className="text-xs font-medium">RAM warn %</label>
+                    <Input id="snmp-mem" type="number" min={1} max={100} value={snmpMemWarn} onChange={(e) => setSnmpMemWarn(e.target.value)} />
+                  </div>
+                </div>
+              )}
+              {snmpPreset === "ups" && (
+                <div className="space-y-1.5">
+                  <label htmlFor="snmp-bat" className="text-xs font-medium">Battery warn %</label>
+                  <Input id="snmp-bat" type="number" min={1} max={100} value={snmpBatWarn} onChange={(e) => setSnmpBatWarn(e.target.value)} />
+                </div>
+              )}
+            </div>
+
+            {snmpPreset === "nas_server" && (
+              <div className="grid grid-cols-2 gap-2 sm:max-w-xs">
+                <div className="space-y-1.5">
+                  <label htmlFor="snmp-dwarn" className="text-xs font-medium">Disk warn %</label>
+                  <Input id="snmp-dwarn" type="number" min={1} max={100} value={snmpDiskWarn} onChange={(e) => setSnmpDiskWarn(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="snmp-dcrit" className="text-xs font-medium">Disk critical %</label>
+                  <Input id="snmp-dcrit" type="number" min={1} max={100} value={snmpDiskCrit} onChange={(e) => setSnmpDiskCrit(e.target.value)} />
+                </div>
+              </div>
+            )}
+
+            {snmpPreset === "custom_oid" && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium">Custom OID rules</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() =>
+                      setSnmpOids((prev) => [
+                        ...prev,
+                        { oid: "", label: "", operator: "gte", warnValue: "", critValue: "" },
+                      ])
+                    }
+                  >
+                    <Plus className="size-3.5" /> Add OID
+                  </Button>
+                </div>
+                {snmpOids.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-[1.4fr_0.9fr_0.75fr_0.6fr_0.6fr_auto] items-center gap-1.5">
+                    <Input
+                      value={row.oid}
+                      onChange={(e) => setSnmpOids((prev) => prev.map((r, i) => (i === idx ? { ...r, oid: e.target.value } : r)))}
+                      placeholder="1.3.6.1.4.1..."
+                      className="h-8 font-mono text-[11px]"
+                    />
+                    <Input
+                      value={row.label}
+                      onChange={(e) => setSnmpOids((prev) => prev.map((r, i) => (i === idx ? { ...r, label: e.target.value } : r)))}
+                      placeholder="Label"
+                      className="h-8 text-xs"
+                    />
+                    <Select
+                      value={row.operator}
+                      onValueChange={(v) => setSnmpOids((prev) => prev.map((r, i) => (i === idx ? { ...r, operator: v as SnmpOperator } : r)))}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="gt">&gt;</SelectItem>
+                        <SelectItem value="gte">&gt;=</SelectItem>
+                        <SelectItem value="lt">&lt;</SelectItem>
+                        <SelectItem value="lte">&lt;=</SelectItem>
+                        <SelectItem value="eq">==</SelectItem>
+                        <SelectItem value="neq">!=</SelectItem>
+                        <SelectItem value="contains">contains</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Input
+                      value={row.warnValue}
+                      onChange={(e) => setSnmpOids((prev) => prev.map((r, i) => (i === idx ? { ...r, warnValue: e.target.value } : r)))}
+                      placeholder="Warn"
+                      className="h-8 text-xs"
+                    />
+                    <Input
+                      value={row.critValue}
+                      onChange={(e) => setSnmpOids((prev) => prev.map((r, i) => (i === idx ? { ...r, critValue: e.target.value } : r)))}
+                      placeholder="Crit"
+                      className="h-8 text-xs"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 shrink-0 text-muted-foreground hover:text-down"
+                      onClick={() => setSnmpOids((prev) => prev.filter((_, i) => i !== idx))}
+                      aria-label="Remove OID"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Dedicated Backup Heartbeat configuration panel */}
+        {type === "heartbeat" && (
+          <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <HeartPulse className="size-3.5 text-primary" />
+              Backup Heartbeat (Dead Man&apos;s Switch)
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted-foreground mr-1">Expected every:</span>
+              {HEARTBEAT_INTERVAL_PRESETS.map((p) => (
+                <Button
+                  key={p.sec}
+                  type="button"
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  variant={Number(hbIntervalSec) === p.sec ? "secondary" : "outline"}
+                  onClick={() => setHbIntervalSec(String(p.sec))}
+                >
+                  {p.label}
+                </Button>
+              ))}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <label htmlFor="hb-interval" className="text-xs font-medium">Interval (sec)</label>
+                <Input id="hb-interval" type="number" min={60} max={2592000} value={hbIntervalSec} onChange={(e) => setHbIntervalSec(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="hb-grace" className="text-xs font-medium">Grace period (sec)</label>
+                <Input id="hb-grace" type="number" min={0} max={86400} value={hbGraceSec} onChange={(e) => setHbGraceSec(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="hb-minmb" className="text-xs font-medium">Min backup size (MB)</label>
+                <Input id="hb-minmb" type="number" min={0} step="any" placeholder="Optional" value={hbMinMb} onChange={(e) => setHbMinMb(e.target.value)} />
+              </div>
+            </div>
+            {hbPingToken && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-muted-foreground">Ping URL</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 gap-1 px-2 text-xs"
+                    onClick={() => {
+                      const fullUrl = `${window.location.origin}/api/ping/${hbPingToken}`;
+                      void navigator.clipboard.writeText(fullUrl).then(() => {
+                        setCopiedPingUrl(true);
+                        window.setTimeout(() => setCopiedPingUrl(false), 1800);
+                      });
+                    }}
+                  >
+                    {copiedPingUrl ? <Check className="size-3.5 text-up" /> : <Copy className="size-3.5" />}
+                    {copiedPingUrl ? "Copied" : "Copy URL"}
+                  </Button>
+                </div>
+                <pre className="overflow-x-auto rounded-md border border-border bg-background px-2.5 py-2 font-mono text-[11px]">
+                  <code>{`${window.location.origin}/api/ping/${hbPingToken}`}</code>
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Probe location: Cloud Edge vs Local Agent (Private LAN) */}
+        {type !== "heartbeat" && (
         <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-foreground">Probe location</label>
@@ -515,7 +941,7 @@ export function MonitorFormDialog({
               onValueChange={(v) => {
                 const next = v as ProbeRunner;
                 setRunner(next);
-                if (next === "cloud" && type === "ping") setType("http");
+                if (next === "cloud" && (type === "ping" || type === "snmp")) setType("http");
                 if (next === "agent") setDomainEnabled(false);
               }}
             >
@@ -560,6 +986,7 @@ export function MonitorFormDialog({
             </div>
           )}
         </div>
+        )}
 
         {groups.length > 0 && (
           <div className="space-y-1.5">
@@ -581,6 +1008,7 @@ export function MonitorFormDialog({
         )}
 
         {/* Quick toggles */}
+        {type !== "snmp" && type !== "heartbeat" && (
         <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:grid-cols-3">
           <label className="flex cursor-pointer items-center justify-between gap-2 text-xs">
             <span className="font-medium">SSL certificate</span>
@@ -603,6 +1031,7 @@ export function MonitorFormDialog({
             <Switch checked={isPublic} onCheckedChange={setIsPublic} />
           </label>
         </div>
+        )}
 
         {/* Test result banner */}
         {testResult && (
@@ -664,10 +1093,16 @@ export function MonitorFormDialog({
                       <SelectItem value="tcp">TCP Socket</SelectItem>
                       <SelectItem value="ssl">SSL Certificate Only</SelectItem>
                       {runner === "cloud" && (
-                        <SelectItem value="domain">Domain Expiry Only</SelectItem>
+                        <>
+                          <SelectItem value="domain">Domain Expiry Only</SelectItem>
+                          <SelectItem value="heartbeat">Backup Heartbeat (Passive)</SelectItem>
+                        </>
                       )}
                       {runner === "agent" && (
-                        <SelectItem value="ping">ICMP Ping (LAN)</SelectItem>
+                        <>
+                          <SelectItem value="ping">ICMP Ping (LAN)</SelectItem>
+                          <SelectItem value="snmp">SNMP Device (LAN)</SelectItem>
+                        </>
                       )}
                     </SelectContent>
                   </Select>

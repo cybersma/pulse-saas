@@ -70,6 +70,14 @@ func main() {
 		interval := time.Duration(cfg.PollIntervalSec) * time.Second
 		log.Printf("starting CyberSMA Pulse Local Agent %s -> %s (every %s)", version, cfg.ServerURL, interval)
 
+		if cfg.RelayListenAddr != "" {
+			go func() {
+				if relayErr := StartHeartbeatRelay(ctx, cfg.RelayListenAddr, cfg.ServerURL, client.httpClient); relayErr != nil {
+					log.Printf("warn: heartbeat relay stopped: %v", relayErr)
+				}
+			}()
+		}
+
 		var knownJobs []MonitorJob
 		var nextSec int
 		knownJobs, nextSec = runCycle(ctx, client, knownJobs)

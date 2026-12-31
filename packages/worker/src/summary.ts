@@ -89,6 +89,7 @@ async function buildSiteSummary(
     name: site.name,
     url: site.url,
     public: site.public,
+    type: site.type,
     status,
     responseTime: ss?.responseTime ?? null,
     lastChecked: ss?.lastChecked ?? iso(now),
@@ -111,6 +112,8 @@ async function buildSiteSummary(
   if (ss?.error && ss.error !== "paused") summary.error = ss.error;
   if (ss?.ssl) summary.ssl = ss.ssl;
   if (ss?.domain) summary.domain = ss.domain;
+  if (ss?.metrics) summary.metrics = ss.metrics;
+  if (ss?.heartbeat) summary.heartbeat = ss.heartbeat;
 
   return summary;
 }
@@ -212,6 +215,7 @@ export function buildSummaryFromMetrics(
       name: site.name,
       url: site.url,
       public: site.public,
+      type: site.type,
       status: site.paused ? "up" : ss?.lastStatus ?? "down",
       responseTime: ss?.responseTime ?? null,
       lastChecked: ss?.lastChecked ?? iso(now),
@@ -232,6 +236,8 @@ export function buildSummaryFromMetrics(
     if (ss?.error && ss.error !== "paused") summary.error = ss.error;
     if (ss?.ssl) summary.ssl = ss.ssl;
     if (ss?.domain) summary.domain = ss.domain;
+    if (ss?.metrics) summary.metrics = ss.metrics;
+    if (ss?.heartbeat) summary.heartbeat = ss.heartbeat;
     return summary;
   });
 

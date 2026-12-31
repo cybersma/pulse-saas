@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -13,6 +13,10 @@ import {
   Play,
   Trash2,
   Loader2,
+  Radio,
+  HeartPulse,
+  Copy,
+  Check,
 } from "lucide-react";
 import type { DailyRollup, HistoryPoint, MonitorRecord, SiteSummary } from "@blip/shared";
 import { useSummary, useHistory } from "@/lib/data";
@@ -160,6 +164,8 @@ export default function SiteDetail() {
   const [editOpen, setEditOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [pingToken, setPingToken] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useBrand(summary?.brand);
 
@@ -167,6 +173,24 @@ export default function SiteDetail() {
     () => summary?.sites.find((s) => s.id === id),
     [summary, id],
   );
+
+  useEffect(() => {
+    if (!auth.canManageConfig || !id || site?.type !== "heartbeat") {
+      setPingToken(null);
+      return;
+    }
+    let active = true;
+    void fetchMonitor(id)
+      .then((rec) => {
+        if (active) setPingToken(rec.config.heartbeat?.pingToken ?? null);
+      })
+      .catch(() => {
+        if (active) setPingToken(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [auth.canManageConfig, id, site?.type]);
 
   const incidents = useMemo(
     () => (summary?.incidents ?? []).filter((i) => i.siteId === id),
@@ -428,6 +452,161 @@ export default function SiteDetail() {
           <UptimeBar daily={history?.daily} spark={site.spark} days={90} showLegend />
         </CardContent>
       </Card>
+
+      {/* SNMP Telemetry Card */}
+      {site.metrics && Object.keys(site.metrics).length > 0 && (
+        <Card>
+          <CardHeader className="flex-row items-center gap-2 space-y-0 pb-3">
+            <Radio className="size-4 text-primary" />
+            <CardTitle>SNMP Telemetry</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {([
+                ["cpuPct", "CPU Usage"],
+                ["memPct", "Memory Usage"],
+                ["diskMaxPct", "Disk Usage"],
+                ["batteryPct", "Battery Charge"],
+                ["tonerPct", "Toner Level"],
+              ] as const)
+                .filter(([key]) => typeof site.metrics?.[key] === "number")
+                .map(([key, label]) => {
+                  const pct = Math.max(0, Math.min(100, Number(site.metrics?.[key] ?? 0)));
+                  const isLowBad = key === "batteryPct" || key === "tonerPct";
+                  const barTone = isLowBad
+                    ? pct < 15
+                      ? "bg-down"
+                      : pct < 30
+                        ? "bg-degraded"
+                        : "bg-up"
+                    : pct >= 95
+                      ? "bg-down"
+                      : pct >= 85
+                        ? "bg-degraded"
+                        : "bg-up";
+                  return (
+                    <div key={key} className="space-y-1.5 rounded-lg border border-border p-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-muted-foreground">{label}</span>
+                        <span className="font-semibold tabular-nums">{Math.round(pct * 10) / 10}%</span>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-muted">
+                        <div className={cn("h-full transition-all", barTone)} style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+            <dl className="grid gap-2 text-xs sm:grid-cols-3">
+              {Object.entries(site.metrics)
+                .filter(([k]) => !["cpuPct", "memPct", "diskMaxPct", "batteryPct", "tonerPct"].includes(k))
+                .map(([k, v]) => (
+                  <div key={k} className="flex items-center justify-between rounded-md bg-muted/40 px-3 py-2">
+                    <dt className="text-muted-foreground">{k}</dt>
+                    <dd className="font-mono font-medium text-foreground">{String(v)}</dd>
+                  </div>
+                ))}
+            </dl>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Backup Heartbeat Card */}
+      {site.type === "heartbeat" && (
+        <Card>
+          <CardHeader className="flex-row items-center gap-2 space-y-0 pb-3">
+            <HeartPulse className="size-4 text-primary" />
+            <CardTitle>Backup Heartbeat</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <dl className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg border border-border p-3">
+                <dt className="text-muted-foreground">Last Ping</dt>
+                <dd className="mt-1 font-semibold">
+                  {site.heartbeat?.lastPingAt ? dateTime(site.heartbeat.lastPingAt) : "Waiting for first ping"}
+                </dd>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <dt className="text-muted-foreground">Next Due</dt>
+                <dd className="mt-1 font-semibold">
+                  {site.heartbeat?.nextDueAt ? dateTime(site.heartbeat.nextDueAt) : "—"}
+                </dd>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <dt className="text-muted-foreground">Last Size</dt>
+                <dd className="mt-1 font-semibold tabular-nums">
+                  {site.heartbeat?.lastBytes !== undefined
+                    ? `${(site.heartbeat.lastBytes / (1024 * 1024)).toFixed(1)} MB`
+                    : "—"}
+                </dd>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <dt className="text-muted-foreground">Last Duration</dt>
+                <dd className="mt-1 font-semibold tabular-nums">
+                  {site.heartbeat?.lastDurationMs !== undefined
+                    ? `${Math.round(site.heartbeat.lastDurationMs / 1000)}s`
+                    : "—"}
+                </dd>
+              </div>
+            </dl>
+            {site.heartbeat?.lastMessage && (
+              <p className="rounded-md bg-muted/40 px-3 py-2 font-mono text-xs text-foreground">
+                {site.heartbeat.lastMessage}
+              </p>
+            )}
+            {auth.canManageConfig && pingToken && (
+              <div className="space-y-3 border-t border-border pt-3">
+                {([
+                  {
+                    key: "url",
+                    label: "Ping URL (call on success)",
+                    value: `${globalThis.location.origin}/api/ping/${pingToken}`,
+                  },
+                  {
+                    key: "linux",
+                    label: "Linux / Synology Task Scheduler / Proxmox",
+                    value: `curl -fsS -m 10 --retry 3 "${globalThis.location.origin}/api/ping/${pingToken}?bytes=$BACKUP_BYTES"`,
+                  },
+                  {
+                    key: "ps",
+                    label: "Windows PowerShell / Veeam Post-Job Script",
+                    value: `Invoke-RestMethod -Uri "${globalThis.location.origin}/api/ping/${pingToken}" -Method Post -ContentType "application/json" -Body (@{ bytes = $sizeBytes; msg = "OK" } | ConvertTo-Json)`,
+                  },
+                  {
+                    key: "fail",
+                    label: "Optional Start / Fail hooks",
+                    value: `START: ${globalThis.location.origin}/api/ping/${pingToken}/start\nFAIL:  ${globalThis.location.origin}/api/ping/${pingToken}/fail`,
+                  },
+                ]).map((item) => (
+                  <div key={item.key} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-muted-foreground">{item.label}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 gap-1 px-2 text-xs"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(item.value).then(() => {
+                            setCopiedKey(item.key);
+                            globalThis.setTimeout(() => setCopiedKey(null), 1800);
+                          });
+                        }}
+                      >
+                        {copiedKey === item.key ? <Check className="size-3.5 text-up" /> : <Copy className="size-3.5" />}
+                        {copiedKey === item.key ? "Copied" : "Copy"}
+                      </Button>
+                    </div>
+                    <pre className="overflow-x-auto rounded-lg border border-border bg-muted/50 p-2.5 font-mono text-[11px] leading-relaxed">
+                      <code>{item.value}</code>
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Tabs */}
       <Tabs defaultValue="response">

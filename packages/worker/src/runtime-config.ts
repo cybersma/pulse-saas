@@ -96,28 +96,29 @@ export function normalizeSite(
   fallbackId: string,
   defaults: Required<EngineDefaults> = CONFIG.defaults,
 ): ResolvedSite {
-  const runner = raw.runner === "agent" ? "agent" : "cloud";
+  const type = raw.type ?? "http";
+  const runner = type === "heartbeat" ? "cloud" : raw.runner === "agent" || type === "snmp" ? "agent" : "cloud";
   const agentId = runner === "agent" && raw.agentId?.trim() ? raw.agentId.trim() : undefined;
   return {
     ...raw,
     id: raw.id?.trim() || fallbackId,
-    type: raw.type ?? "http",
+    type,
     runner,
     ...(agentId ? { agentId } : {}),
     public: raw.public ?? true,
     paused: raw.paused ?? false,
-    ssl: raw.type === "ssl" ? true : !!raw.ssl,
-    domain: raw.type === "domain" ? true : !!raw.domain,
+    ssl: type === "ssl" ? true : type === "heartbeat" || type === "snmp" ? false : !!raw.ssl,
+    domain: type === "domain" ? true : type === "heartbeat" || type === "snmp" ? false : !!raw.domain,
     sslWarnDays:
       typeof raw.ssl === "object"
         ? raw.ssl.warnDays ?? defaults.sslWarnDays
-        : raw.ssl || raw.type === "ssl"
+        : raw.ssl || type === "ssl"
           ? defaults.sslWarnDays
           : undefined,
     domainWarnDays:
       typeof raw.domain === "object"
         ? raw.domain.warnDays ?? defaults.domainWarnDays
-        : raw.domain || raw.type === "domain"
+        : raw.domain || type === "domain"
           ? defaults.domainWarnDays
           : undefined,
   };
@@ -229,12 +230,62 @@ export async function getWorkspaceMonitor(
   };
 }
 
+export function sanitizeMonitorForClient(
+  record: MonitorRecord,
+  pingToken?: string,
+): MonitorRecord {
+  const cfg: SiteConfig = { ...record.config };
+  if (cfg.snmp) {
+    const { community: _c, communityEnc: _enc, ...safeSnmp } = cfg.snmp;
+    cfg.snmp = safeSnmp;
+  }
+  if (cfg.heartbeat) {
+    const { pingToken: _t, ...safeHb } = cfg.heartbeat;
+    cfg.heartbeat = pingToken ? { ...safeHb, pingToken } : safeHb;
+  }
+  return { ...record, config: cfg };
+}
+
 export async function upsertMonitor(
   db: D1Database,
   input: { workspaceId: string; deploymentId: string; monitorId: string; config: SiteConfig },
+  encryptionKey = "pulse-local-dev-key",
 ): Promise<MonitorRecord> {
   const now = new Date().toISOString();
   const normalized: SiteConfig = { ...input.config, id: input.monitorId };
+
+  // Encrypt SNMP community string at rest in D1; never persist plaintext.
+  if (normalized.type === "snmp" && normalized.snmp) {
+    const rawCommunity = normalized.snmp.community?.trim();
+    let communityEnc = normalized.snmp.communityEnc;
+    let communityHint = normalized.snmp.communityHint;
+    if (rawCommunity) {
+      communityEnc = await encryptJson({ community: rawCommunity }, encryptionKey);
+      communityHint = maskSecret(rawCommunity);
+    } else {
+      const existing = await getWorkspaceMonitor(db, input.workspaceId, input.monitorId);
+      if (existing?.config.snmp?.communityEnc) {
+        communityEnc = existing.config.snmp.communityEnc;
+        communityHint = existing.config.snmp.communityHint;
+      } else {
+        communityEnc = await encryptJson({ community: "public" }, encryptionKey);
+        communityHint = maskSecret("public");
+      }
+    }
+    const { community: _strip, ...restSnmp } = normalized.snmp;
+    normalized.snmp = {
+      ...restSnmp,
+      ...(communityEnc ? { communityEnc } : {}),
+      ...(communityHint ? { communityHint } : {}),
+    };
+  }
+
+  // Never persist plaintext pingToken inside config_json.
+  if (normalized.heartbeat?.pingToken) {
+    const { pingToken: _strip, ...restHb } = normalized.heartbeat;
+    normalized.heartbeat = restHb;
+  }
+
   await db
     .prepare(
       `INSERT INTO pulse_monitor_configs (workspace_id, deployment_id, monitor_id, config_json, enabled, created_at, updated_at)
@@ -247,6 +298,10 @@ export async function upsertMonitor(
     )
     .bind(input.workspaceId, input.deploymentId, input.monitorId, JSON.stringify(normalized), now, now)
     .run();
+
+  if (normalized.type === "heartbeat") {
+    await ensureMonitorHeartbeatToken(db, input.workspaceId, input.monitorId, encryptionKey);
+  }
 
   return (
     (await getWorkspaceMonitor(db, input.workspaceId, input.monitorId)) ?? {
@@ -264,6 +319,7 @@ export async function deleteMonitor(db: D1Database, workspaceId: string, monitor
     .prepare("DELETE FROM pulse_monitor_configs WHERE workspace_id = ? AND monitor_id = ?")
     .bind(workspaceId, monitorId)
     .run();
+  await deleteMonitorHeartbeatToken(db, workspaceId, monitorId);
   return (res.meta?.changes ?? 0) > 0;
 }
 
@@ -1031,4 +1087,149 @@ export async function touchAgentHeartbeat(
       agentId,
     )
     .run();
+}
+
+// ---------------------------------------------------------------------------
+// Backup Heartbeat opaque token storage (SHA-256 lookup + AES-GCM encrypted copy)
+// ---------------------------------------------------------------------------
+
+const BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+interface HeartbeatTokenRow {
+  token_hash: string;
+  workspace_id: string;
+  monitor_id: string;
+  token_enc: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function ensureHeartbeatTokensTable(db: D1Database): Promise<void> {
+  await db.batch([
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS pulse_heartbeat_tokens (
+        token_hash TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        monitor_id TEXT NOT NULL,
+        token_enc TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+    ),
+    db.prepare(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_pulse_heartbeat_workspace_monitor
+       ON pulse_heartbeat_tokens (workspace_id, monitor_id)`,
+    ),
+  ]);
+}
+
+export function generateHeartbeatToken(): string {
+  const bytes = new Uint8Array(20);
+  crypto.getRandomValues(bytes);
+  let suffix = "";
+  for (const b of bytes) {
+    suffix += BASE62_ALPHABET[b % BASE62_ALPHABET.length];
+  }
+  return `phb_${suffix}`;
+}
+
+export async function ensureMonitorHeartbeatToken(
+  db: D1Database,
+  workspaceId: string,
+  monitorId: string,
+  encryptionKey: string,
+): Promise<string> {
+  await ensureHeartbeatTokensTable(db);
+  const existing = await db
+    .prepare(
+      `SELECT token_enc FROM pulse_heartbeat_tokens
+       WHERE workspace_id = ? AND monitor_id = ?
+       LIMIT 1`,
+    )
+    .bind(workspaceId, monitorId)
+    .first<{ token_enc: string }>();
+  if (existing?.token_enc) {
+    const decrypted = await decryptJson<{ token?: string }>(existing.token_enc, encryptionKey);
+    if (decrypted?.token) return decrypted.token;
+  }
+
+  const rawToken = generateHeartbeatToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const tokenEnc = await encryptJson({ token: rawToken }, encryptionKey);
+  const now = new Date().toISOString();
+
+  await db
+    .prepare("DELETE FROM pulse_heartbeat_tokens WHERE workspace_id = ? AND monitor_id = ?")
+    .bind(workspaceId, monitorId)
+    .run();
+  await db
+    .prepare(
+      `INSERT INTO pulse_heartbeat_tokens (token_hash, workspace_id, monitor_id, token_enc, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(tokenHash, workspaceId, monitorId, tokenEnc, now, now)
+    .run();
+
+  return rawToken;
+}
+
+export async function getWorkspaceHeartbeatTokenMap(
+  db: D1Database,
+  workspaceId: string,
+  encryptionKey: string,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT monitor_id, token_enc FROM pulse_heartbeat_tokens
+         WHERE workspace_id = ?`,
+      )
+      .bind(workspaceId)
+      .all<Pick<HeartbeatTokenRow, "monitor_id" | "token_enc">>();
+    for (const row of rows.results ?? []) {
+      const decrypted = await decryptJson<{ token?: string }>(row.token_enc, encryptionKey);
+      if (decrypted?.token) out.set(row.monitor_id, decrypted.token);
+    }
+  } catch {
+    return out;
+  }
+  return out;
+}
+
+export async function lookupHeartbeatToken(
+  db: D1Database,
+  rawToken: string,
+): Promise<{ workspaceId: string; monitorId: string } | null> {
+  if (!rawToken || rawToken.length < 8 || rawToken.length > 80) return null;
+  const tokenHash = await sha256Hex(rawToken);
+  try {
+    const row = await db
+      .prepare(
+        `SELECT workspace_id, monitor_id FROM pulse_heartbeat_tokens
+         WHERE token_hash = ?
+         LIMIT 1`,
+      )
+      .bind(tokenHash)
+      .first<{ workspace_id: string; monitor_id: string }>();
+    if (!row) return null;
+    return { workspaceId: row.workspace_id, monitorId: row.monitor_id };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteMonitorHeartbeatToken(
+  db: D1Database,
+  workspaceId: string,
+  monitorId: string,
+): Promise<void> {
+  try {
+    await db
+      .prepare("DELETE FROM pulse_heartbeat_tokens WHERE workspace_id = ? AND monitor_id = ?")
+      .bind(workspaceId, monitorId)
+      .run();
+  } catch {
+    // Table may not exist yet before migration.
+  }
 }

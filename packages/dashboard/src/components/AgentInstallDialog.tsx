@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { AgentCreateResponse } from "@blip/shared";
-import { Check, Copy, Download, Terminal, AlertTriangle } from "lucide-react";
+import { Check, Copy, Download, Terminal, AlertTriangle, Container } from "lucide-react";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -82,6 +82,12 @@ export function AgentInstallDialog({ open, onClose, payload }: AgentInstallDialo
               <Terminal className="size-3.5" />
               Linux (systemd)
             </TabsTrigger>
+            {install.dockerCommand && (
+              <TabsTrigger value="docker" className="gap-1.5 text-xs">
+                <Container className="size-3.5" />
+                Docker
+              </TabsTrigger>
+            )}
           </TabsList>
 
           <TabsContent value="windows-ps" className="space-y-3">
@@ -117,6 +123,16 @@ export function AgentInstallDialog({ open, onClose, payload }: AgentInstallDialo
             <CopyBlock label="Install & start systemd service" value={install.linuxShell} />
             <CopyBlock label="Uninstall later" value={install.uninstallLinux} />
           </TabsContent>
+
+          {install.dockerCommand && (
+            <TabsContent value="docker" className="space-y-3">
+              <p className="text-xs text-muted-foreground">
+                Lightweight container (~15 MB) with built-in SNMP polling and optional LAN heartbeat
+                relay (<code className="font-mono">-e PULSE_AGENT_RELAY_ADDR=:9191 -p 9191:9191</code>).
+              </p>
+              <CopyBlock label="Run with Docker" value={install.dockerCommand} />
+            </TabsContent>
+          )}
         </Tabs>
       </div>
     </Dialog>

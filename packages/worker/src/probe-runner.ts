@@ -50,6 +50,7 @@ import {
   loadWorkspaceRuntime,
   type WorkspaceRuntime,
 } from "./runtime-config.js";
+import { decryptJson } from "./crypto.js";
 import { EMPTY_STATE, siteStateFor, type WorkerState } from "./state.js";
 import {
   appendPoint,
@@ -424,8 +425,9 @@ export async function runChecksForWorkspace(
     return { sitesChecked: 0, subrequestsUsed: 0 };
   }
 
-  const cloudSites = dueSites.filter((site) => site.runner !== "agent");
-  const agentSites = dueSites.filter((site) => site.runner === "agent");
+  const cloudSites = dueSites.filter((site) => site.runner !== "agent" && site.type !== "heartbeat");
+  const agentSites = dueSites.filter((site) => site.runner === "agent" && site.type !== "heartbeat");
+  const heartbeatSites = dueSites.filter((site) => site.type === "heartbeat");
 
   // Respect subrequest budget when invoked inside a shared Free Plan tick.
   let remainingBudget = maxSubrequests;
@@ -433,6 +435,33 @@ export async function runChecksForWorkspace(
   const checkPoints = new Map<string, HistoryPoint>();
   const rawPointsToAppend: Array<{ siteId: string; status: Status; ms: number | null; c?: number; e?: string }> = [];
   let subrequestsUsed = 0;
+
+  // 1a. Watchdog for Backup Heartbeat monitors (0 external subrequests).
+  //     Never false-alert before the first ping arrives.
+  for (const site of heartbeatSites) {
+    const ss = siteStateFor(state, site.id);
+    const expectedSec = site.heartbeat?.expectedIntervalSec ?? 86_400;
+    const graceSec = site.heartbeat?.gracePeriodSec ?? 1_800;
+    const lastPingMs = ss.heartbeat?.lastPingAt ? Date.parse(ss.heartbeat.lastPingAt) : NaN;
+    if (Number.isFinite(lastPingMs)) {
+      const dueMs = lastPingMs + (expectedSec + graceSec) * 1000;
+      if (now > dueMs) {
+        const overdueMin = Math.max(1, Math.round((now - dueMs) / 60_000));
+        const error = `Missed backup heartbeat (overdue by ${overdueMin}m)`;
+        ss.lastCheckBucket = checkBucket;
+        ss.responseTime = null;
+        ss.error = error;
+        ss.heartbeat = {
+          ...(ss.heartbeat ?? {}),
+          expectedIntervalSec: expectedSec,
+          gracePeriodSec: graceSec,
+          nextDueAt: new Date(dueMs).toISOString(),
+        };
+        results.set(site.id, { status: "down", error, ssl: ss.ssl, domain: ss.domain });
+        checkPoints.set(site.id, historyPoint("down", null, now, undefined, error));
+      }
+    }
+  }
 
   // 1b. Watchdog for Local Agent monitors: never probe from cloud; flag stale reports (>12m).
   for (const site of agentSites) {
@@ -725,6 +754,17 @@ export async function runSingleMonitorCheck(
   const site = runtime.config.sites.find((s) => s.id === monitorId);
   if (!site) return null;
 
+  if (site.type === "heartbeat") {
+    await rebuildWorkspaceSummary(env, workspaceId, { now });
+    return {
+      ok: true,
+      status: "up",
+      responseTime: null,
+      error: "Backup Heartbeat monitors are updated automatically when your backup job calls the ping URL.",
+      checkedAt: iso(now),
+    };
+  }
+
   if (site.runner === "agent") {
     await rebuildWorkspaceSummary(env, workspaceId, { now });
     return {
@@ -862,37 +902,61 @@ export async function rebuildWorkspaceSummary(
 // ---------------------------------------------------------------------------
 
 /** Build the resolved monitor job list assigned to a specific Local Agent. */
-export function buildAgentJobSites(
+export async function buildAgentJobSites(
   runtime: WorkspaceRuntime,
   agentId: string,
   env: Env,
-): AgentJobSite[] {
+): Promise<AgentJobSite[]> {
   const defaults = runtime.config.defaults;
-  return runtime.config.sites
-    .filter((site) => !site.paused && site.runner === "agent" && (!site.agentId || site.agentId === agentId))
-    .map((site) => {
-      const resolved = resolveSiteHeaders(site, env);
-      return {
-        id: site.id,
-        name: site.name,
-        url: site.url,
-        type: site.type,
-        ...(site.port !== undefined ? { port: site.port } : {}),
-        ...(site.method ? { method: site.method } : {}),
-        ...(site.expectedStatus !== undefined ? { expectedStatus: site.expectedStatus } : {}),
-        ...(site.keyword ? { keyword: site.keyword } : {}),
-        ...(site.keywordAbsent ? { keywordAbsent: site.keywordAbsent } : {}),
-        ...(resolved.headers ? { headers: resolved.headers } : {}),
-        ...(site.body ? { body: site.body } : {}),
-        ...(site.expectJson ? { expectJson: site.expectJson } : {}),
-        ...(site.followRedirects !== undefined ? { followRedirects: site.followRedirects } : {}),
-        ...(site.verifyTls !== undefined ? { verifyTls: site.verifyTls } : {}),
-        timeoutMs: site.timeoutMs ?? defaults.timeoutMs,
-        degradedThresholdMs: site.degradedThresholdMs ?? defaults.degradedThresholdMs,
-        retries: Math.min(site.retries ?? defaults.retries, 2),
-        ...(site.ssl ? { ssl: true, sslWarnDays: site.sslWarnDays ?? defaults.sslWarnDays } : {}),
+  const encKey = configEncryptionKey(env);
+  const matching = runtime.config.sites.filter(
+    (site) => !site.paused && site.runner === "agent" && (!site.agentId || site.agentId === agentId),
+  );
+  const jobs: AgentJobSite[] = [];
+  for (const site of matching) {
+    const resolved = resolveSiteHeaders(site, env);
+    let snmpJob: AgentJobSite["snmp"];
+    if (site.type === "snmp") {
+      const dec = site.snmp?.communityEnc
+        ? await decryptJson<{ community?: string }>(site.snmp.communityEnc, encKey)
+        : null;
+      const community = dec?.community?.trim() || site.snmp?.community?.trim() || "public";
+      snmpJob = {
+        version: site.snmp?.version === "1" ? "1" : "2c",
+        port: site.snmp?.port ?? 161,
+        preset: site.snmp?.preset ?? "network_device",
+        community,
+        ...(site.snmp?.cpuWarnPct !== undefined ? { cpuWarnPct: site.snmp.cpuWarnPct } : {}),
+        ...(site.snmp?.memWarnPct !== undefined ? { memWarnPct: site.snmp.memWarnPct } : {}),
+        ...(site.snmp?.diskWarnPct !== undefined ? { diskWarnPct: site.snmp.diskWarnPct } : {}),
+        ...(site.snmp?.diskCritPct !== undefined ? { diskCritPct: site.snmp.diskCritPct } : {}),
+        ...(site.snmp?.batteryWarnPct !== undefined ? { batteryWarnPct: site.snmp.batteryWarnPct } : {}),
+        ...(site.snmp?.oids ? { oids: site.snmp.oids } : {}),
       };
+    }
+    jobs.push({
+      id: site.id,
+      name: site.name,
+      url: site.url,
+      type: site.type,
+      ...(site.port !== undefined ? { port: site.port } : {}),
+      ...(site.method ? { method: site.method } : {}),
+      ...(site.expectedStatus !== undefined ? { expectedStatus: site.expectedStatus } : {}),
+      ...(site.keyword ? { keyword: site.keyword } : {}),
+      ...(site.keywordAbsent ? { keywordAbsent: site.keywordAbsent } : {}),
+      ...(resolved.headers ? { headers: resolved.headers } : {}),
+      ...(site.body ? { body: site.body } : {}),
+      ...(site.expectJson ? { expectJson: site.expectJson } : {}),
+      ...(site.followRedirects !== undefined ? { followRedirects: site.followRedirects } : {}),
+      ...(site.verifyTls !== undefined ? { verifyTls: site.verifyTls } : {}),
+      timeoutMs: site.timeoutMs ?? defaults.timeoutMs,
+      degradedThresholdMs: site.degradedThresholdMs ?? defaults.degradedThresholdMs,
+      retries: Math.min(site.retries ?? defaults.retries, 2),
+      ...(site.ssl ? { ssl: true, sslWarnDays: site.sslWarnDays ?? defaults.sslWarnDays } : {}),
+      ...(snmpJob ? { snmp: snmpJob } : {}),
     });
+  }
+  return jobs;
 }
 
 export interface IngestAgentReportResult {
@@ -914,7 +978,7 @@ export async function ingestAgentReport(
 ): Promise<IngestAgentReportResult> {
   const db = env.DB;
   const runtime = await loadWorkspaceRuntime(db, workspaceId, configEncryptionKey(env));
-  const monitors = buildAgentJobSites(runtime, agentId, env);
+  const monitors = await buildAgentJobSites(runtime, agentId, env);
   const allowedIds = new Set(monitors.map((m) => m.id));
 
   if (report.results.length === 0 || allowedIds.size === 0) {
@@ -949,6 +1013,11 @@ export async function ingestAgentReport(
     if (item.ssl) {
       ss.ssl = item.ssl;
       ss.sslRefreshedAt = now;
+    }
+    if (item.metrics) {
+      ss.metrics = item.metrics;
+    } else {
+      delete ss.metrics;
     }
 
     results.set(item.siteId, {
@@ -997,6 +1066,159 @@ export async function ingestAgentReport(
     accepted: checkPoints.size,
     pollIntervalSec: AGENT_POLL_INTERVAL_SEC,
     monitors,
+  };
+}
+
+export interface HeartbeatEventInput {
+  action: "ping" | "start" | "fail";
+  bytes?: number;
+  durationMs?: number;
+  message?: string;
+}
+
+export interface HeartbeatEventResult {
+  ok: boolean;
+  action: "ping" | "start" | "fail";
+  monitorId: string;
+  status?: Status;
+  nextDueAt?: string;
+  at: string;
+}
+
+/**
+ * Record an inbound Backup Heartbeat signal (`/api/ping/:token{,/start,/fail}`),
+ * reusing the exact same reconcile + notify + single-batch D1 persistence pipeline.
+ */
+export async function recordHeartbeatPing(
+  env: Env,
+  workspaceId: string,
+  monitorId: string,
+  input: HeartbeatEventInput,
+  now: number = Date.now(),
+): Promise<HeartbeatEventResult | null> {
+  const db = env.DB;
+  const runtime = await loadWorkspaceRuntime(db, workspaceId, configEncryptionKey(env));
+  const site = runtime.config.sites.find((s) => s.id === monitorId && s.type === "heartbeat");
+  if (!site) return null;
+
+  const siteIds = runtime.config.sites.map((s) => s.id);
+  const { state, incidents: prevIncidents, blobs } = await loadWorkspaceKvSnapshot(
+    db,
+    workspaceId,
+    siteIds,
+  );
+
+  const ss = siteStateFor(state, site.id);
+  const expectedIntervalSec = site.heartbeat?.expectedIntervalSec ?? 86_400;
+  const gracePeriodSec = site.heartbeat?.gracePeriodSec ?? 1_800;
+  const minBytes = site.heartbeat?.minBytes ?? 0;
+  const at = iso(now);
+
+  if (input.action === "start") {
+    ss.heartbeat = {
+      ...(ss.heartbeat ?? {}),
+      expectedIntervalSec,
+      gracePeriodSec,
+      lastStartAt: at,
+      ...(input.message ? { lastMessage: input.message.slice(0, 240) } : {}),
+    };
+    await persistWorkspaceSnapshot(
+      env,
+      runtime,
+      state,
+      prevIncidents,
+      false,
+      blobs,
+      new Map<string, HistoryPoint>(),
+      now,
+    );
+    return { ok: true, action: "start", monitorId: site.id, at };
+  }
+
+  let status: Status = "up";
+  let error: string | undefined;
+  let durationMs = input.durationMs;
+
+  if (durationMs === undefined && ss.heartbeat?.lastStartAt) {
+    const startMs = Date.parse(ss.heartbeat.lastStartAt);
+    if (Number.isFinite(startMs) && now >= startMs && now - startMs <= MS_PER_DAY) {
+      durationMs = Math.round(now - startMs);
+    }
+  }
+
+  if (input.action === "fail") {
+    status = "down";
+    error = input.message?.trim()
+      ? `Backup job failed: ${input.message.trim().slice(0, 220)}`
+      : "Backup job reported failure";
+  } else if (input.bytes !== undefined && minBytes > 0) {
+    if (input.bytes <= 0) {
+      status = "down";
+      error = "Backup reported empty size (0 bytes)";
+    } else if (input.bytes < minBytes) {
+      status = "degraded";
+      error = `Backup size below threshold (${input.bytes} < ${minBytes} bytes)`;
+    }
+  }
+
+  const nextDueAt = iso(now + (expectedIntervalSec + gracePeriodSec) * 1000);
+  const checkBucket = Math.floor(now / CHECK_BUCKET_MS);
+  ss.lastChecked = at;
+  ss.lastCheckBucket = checkBucket;
+  ss.responseTime = durationMs ?? null;
+  delete ss.httpStatus;
+  if (error) ss.error = error;
+  else delete ss.error;
+  ss.heartbeat = {
+    ...(ss.heartbeat ?? {}),
+    expectedIntervalSec,
+    gracePeriodSec,
+    lastPingAt: at,
+    nextDueAt,
+    ...(durationMs !== undefined ? { lastDurationMs: durationMs } : {}),
+    ...(input.bytes !== undefined ? { lastBytes: input.bytes } : {}),
+    ...(input.message ? { lastMessage: input.message.slice(0, 240) } : error ? { lastMessage: error.slice(0, 240) } : {}),
+  };
+
+  const results = new Map<string, SiteResult>([
+    [site.id, { status, ...(error ? { error } : {}), ssl: ss.ssl, domain: ss.domain }],
+  ]);
+  const checkPoints = new Map<string, HistoryPoint>([
+    [site.id, historyPoint(status, durationMs ?? null, now, undefined, error)],
+  ]);
+
+  const { incidents, state: nextState, events } = reconcile(prevIncidents, {
+    prevState: state,
+    results,
+    sites: [site],
+    now,
+  });
+  const incidentsChanged = JSON.stringify(prevIncidents) !== JSON.stringify(incidents);
+
+  const sent = await dispatchNotifications(events, runtime.config.channels, nextState, env, now);
+  if (sent > 0) {
+    console.log(`heartbeat notify: sent ${sent} alert(s) across ${events.length} event(s)`);
+  }
+  await emitPulseAutosEvents(env, workspaceId, events);
+
+  await persistWorkspaceSnapshot(
+    env,
+    runtime,
+    nextState,
+    incidents,
+    incidentsChanged,
+    blobs,
+    checkPoints,
+    now,
+  );
+
+  return {
+    ok: true,
+    action: input.action,
+    monitorId: site.id,
+    status,
+    nextDueAt,
+    at,
   };
 }
 

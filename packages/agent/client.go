@@ -20,6 +20,27 @@ type JsonAssertion struct {
 	Contains string `json:"contains,omitempty"`
 }
 
+type SnmpOidRule struct {
+	OID       string `json:"oid"`
+	Label     string `json:"label,omitempty"`
+	Operator  string `json:"operator,omitempty"`
+	WarnValue any    `json:"warnValue,omitempty"`
+	CritValue any    `json:"critValue,omitempty"`
+}
+
+type SnmpJobConfig struct {
+	Version        string        `json:"version"`
+	Port           int           `json:"port"`
+	Preset         string        `json:"preset"`
+	Community      string        `json:"community"`
+	CpuWarnPct     int           `json:"cpuWarnPct,omitempty"`
+	MemWarnPct     int           `json:"memWarnPct,omitempty"`
+	DiskWarnPct    int           `json:"diskWarnPct,omitempty"`
+	DiskCritPct    int           `json:"diskCritPct,omitempty"`
+	BatteryWarnPct int           `json:"batteryWarnPct,omitempty"`
+	OIDs           []SnmpOidRule `json:"oids,omitempty"`
+}
+
 type MonitorJob struct {
 	ID                  string            `json:"id"`
 	Name                string            `json:"name"`
@@ -40,6 +61,7 @@ type MonitorJob struct {
 	Retries             int               `json:"retries"`
 	SSL                 bool              `json:"ssl,omitempty"`
 	SSLWarnDays         int               `json:"sslWarnDays,omitempty"`
+	SNMP                *SnmpJobConfig    `json:"snmp,omitempty"`
 }
 
 type JobsResponse struct {
@@ -59,13 +81,14 @@ type SslInfo struct {
 }
 
 type ProbeResult struct {
-	SiteID       string   `json:"siteId"`
-	Status       string   `json:"status"`
-	ResponseTime *int64   `json:"responseTime"`
-	HTTPStatus   *int     `json:"httpStatus,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	SSL          *SslInfo `json:"ssl,omitempty"`
-	CheckedAt    string   `json:"checkedAt,omitempty"`
+	SiteID       string         `json:"siteId"`
+	Status       string         `json:"status"`
+	ResponseTime *int64         `json:"responseTime"`
+	HTTPStatus   *int           `json:"httpStatus,omitempty"`
+	Error        string         `json:"error,omitempty"`
+	SSL          *SslInfo       `json:"ssl,omitempty"`
+	Metrics      map[string]any `json:"metrics,omitempty"`
+	CheckedAt    string         `json:"checkedAt,omitempty"`
 }
 
 type ReportRequest struct {

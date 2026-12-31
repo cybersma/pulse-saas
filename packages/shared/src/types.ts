@@ -11,7 +11,86 @@
 // ---------------------------------------------------------------------------
 
 /** What kind of probe to run against a target. */
-export type CheckType = "http" | "ssl" | "domain" | "tcp" | "ping";
+export type CheckType = "http" | "ssl" | "domain" | "tcp" | "ping" | "snmp" | "heartbeat";
+
+/** Supported SNMP device presets (templates avoid making admins remember OIDs). */
+export type SnmpPreset = "network_device" | "ups" | "nas_server" | "printer" | "custom_oid";
+
+/** Supported SNMP protocol versions. */
+export type SnmpVersion = "2c" | "1";
+
+/** Threshold comparison operator for custom SNMP OID rules. */
+export type SnmpOperator = "gt" | "gte" | "lt" | "lte" | "eq" | "neq" | "contains";
+
+/** Single custom SNMP OID polling & threshold rule. */
+export interface SnmpOidRule {
+  oid: string;
+  label?: string;
+  operator?: SnmpOperator;
+  warnValue?: number | string;
+  critValue?: number | string;
+}
+
+/** SNMP configuration persisted inside `pulse_monitor_configs` (secret stored encrypted). */
+export interface SnmpConfig {
+  version?: SnmpVersion;
+  port?: number;
+  preset?: SnmpPreset;
+  /** Write-only plaintext community accepted on create/update; stripped before persisting. */
+  community?: string;
+  /** Masked hint returned to authenticated admins (e.g. "••••blic"). */
+  communityHint?: string;
+  /** AES-GCM ciphertext persisted in D1; stripped before returning to browser clients. */
+  communityEnc?: string;
+  cpuWarnPct?: number;
+  memWarnPct?: number;
+  diskWarnPct?: number;
+  diskCritPct?: number;
+  batteryWarnPct?: number;
+  oids?: SnmpOidRule[];
+}
+
+/** Decrypted SNMP job config sent only to authenticated Local Agents. */
+export interface SnmpJobConfig {
+  version: SnmpVersion;
+  port: number;
+  preset: SnmpPreset;
+  community: string;
+  cpuWarnPct?: number;
+  memWarnPct?: number;
+  diskWarnPct?: number;
+  diskCritPct?: number;
+  batteryWarnPct?: number;
+  oids?: SnmpOidRule[];
+}
+
+/** Backup Heartbeat (Dead Man's Switch) configuration. */
+export interface HeartbeatConfig {
+  /** Expected interval between successful backup pings in seconds. */
+  expectedIntervalSec: number;
+  /** Grace period after expectedIntervalSec before marking down, in seconds. */
+  gracePeriodSec?: number;
+  /** Optional minimum backup size in bytes (0 = degraded, < minBytes = degraded, 0 with minBytes > 0 = down). */
+  minBytes?: number;
+  /** Opaque ping token attached only in authenticated admin monitor responses. */
+  pingToken?: string;
+}
+
+/** Runtime Heartbeat status metadata surfaced on SiteSummary & SiteDetail. */
+export interface HeartbeatStatusInfo {
+  lastPingAt?: string;
+  lastStartAt?: string;
+  nextDueAt?: string;
+  lastDurationMs?: number;
+  lastBytes?: number;
+  lastMessage?: string;
+  expectedIntervalSec: number;
+  gracePeriodSec: number;
+}
+
+/** Scalar metric value reported by SNMP or agent probes. */
+export type MetricValue = number | string | boolean;
+export type MonitorMetrics = Record<string, MetricValue>;
 
 /** Where checks for a monitor execute: Cloudflare Edge ("cloud") or a LAN Local Agent ("agent"). */
 export type ProbeRunner = "cloud" | "agent";
@@ -121,6 +200,10 @@ export interface SiteConfig {
   runner?: ProbeRunner;
   /** Optional target agent id when runner === "agent" (empty = any workspace agent). */
   agentId?: string;
+  /** SNMP settings (when type === "snmp", requires runner === "agent"). */
+  snmp?: SnmpConfig;
+  /** Backup Heartbeat settings (when type === "heartbeat"). */
+  heartbeat?: HeartbeatConfig;
   /** Free-form tags for filtering. */
   tags?: string[];
 }
@@ -371,6 +454,7 @@ export interface SiteSummary {
   description?: string;
   tags?: string[];
   public: boolean;
+  type?: CheckType;
   runner?: ProbeRunner;
   agentId?: string;
   status: Status;
@@ -387,6 +471,10 @@ export interface SiteSummary {
   avgResponse24h: number | null;
   ssl?: SslInfo;
   domain?: DomainInfo;
+  /** Latest telemetry snapshot (e.g. SNMP CPU/RAM/Disk/Battery/Toner). */
+  metrics?: MonitorMetrics;
+  /** Latest heartbeat metadata for type === "heartbeat". */
+  heartbeat?: HeartbeatStatusInfo;
   /** Last ~45 status buckets for the sparkline/uptime bar (newest last). */
   spark: Status[];
 }
@@ -546,6 +634,7 @@ export interface AgentInstallCommands {
   windowsMsiUrl: string;
   windowsMsiCommand: string;
   linuxShell: string;
+  dockerCommand?: string;
   uninstallWindows: string;
   uninstallLinux: string;
 }
@@ -582,6 +671,7 @@ export interface AgentJobSite {
   retries: number;
   ssl?: boolean;
   sslWarnDays?: number;
+  snmp?: SnmpJobConfig;
 }
 
 export interface AgentJobsResponse {
@@ -599,6 +689,7 @@ export interface AgentProbeReportItem {
   httpStatus?: number;
   error?: string;
   ssl?: SslInfo;
+  metrics?: MonitorMetrics;
   checkedAt?: string;
 }
 

@@ -24,11 +24,13 @@ import {
   deleteWorkspaceChannel,
   getResolvedChannelById,
   getWorkspaceChannelSecrets,
+  getWorkspaceHeartbeatTokenMap,
   getWorkspaceMonitor,
   getWorkspaceSettings,
   listWorkspaceChannels,
   listWorkspaceMonitors,
   normalizeSite,
+  sanitizeMonitorForClient,
   saveWorkspaceSettings,
   upsertMonitor,
   upsertWorkspaceChannel,
@@ -100,6 +102,13 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
                 public: m.config.public ?? true,
               }),
             );
+      const isAdmin = canManageConfig(session);
+      const tokenMap = isAdmin
+        ? await getWorkspaceHeartbeatTokenMap(env.DB, workspaceId, configEncryptionKey(env))
+        : new Map<string, string>();
+      const safeMonitors = visible.map((m) =>
+        sanitizeMonitorForClient(m, isAdmin ? tokenMap.get(m.id) : undefined),
+      );
       const unlimited = await isWorkspaceUnlimitedSaasLimits(env, workspaceId);
       const body: MonitorListResponse = {
         workspaceId,
@@ -108,7 +117,7 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
           used: allMonitors.length,
           limit: unlimited ? null : workspaceMonitorLimit(env),
         },
-        monitors: visible,
+        monitors: safeMonitors,
       };
       return json(body);
     }
@@ -147,16 +156,21 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
         ? requestedId!
         : uniqueSlug(validated.value.name, existingIds, requestedId);
 
-      const monitor = await upsertMonitor(env.DB, {
-        workspaceId,
-        deploymentId: sessionDeploymentId(session),
-        monitorId,
-        config: validated.value,
-      });
+      const encKey = configEncryptionKey(env);
+      const monitor = await upsertMonitor(
+        env.DB,
+        {
+          workspaceId,
+          deploymentId: sessionDeploymentId(session),
+          monitorId,
+          config: validated.value,
+        },
+        encKey,
+      );
 
       // Immediately probe (when active) or rebuild summary so the UI updates right away.
       let checkResult: MonitorTestResult | null = null;
-      if (!monitor.config.paused) {
+      if (!monitor.config.paused && monitor.config.type !== "heartbeat") {
         try {
           checkResult = await runSingleMonitorCheck(env, workspaceId, monitorId);
         } catch {
@@ -166,12 +180,16 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
         await rebuildWorkspaceSummary(env, workspaceId);
       }
 
+      const tokenMap = monitor.config.type === "heartbeat"
+        ? await getWorkspaceHeartbeatTokenMap(env.DB, workspaceId, encKey)
+        : new Map<string, string>();
+
       return json(
         {
           ok: true,
           workspaceId,
           monitorId,
-          monitor,
+          monitor: sanitizeMonitorForClient(monitor, tokenMap.get(monitorId)),
           ...(checkResult ? { checkResult } : {}),
         },
         201,
@@ -197,6 +215,17 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
     const rawConfig = (rawBody as { config?: unknown }).config ?? rawBody;
     const validated = validateSiteConfig(rawConfig);
     if (!validated.ok) return json({ error: validated.error }, 400);
+
+    if (validated.value.type === "heartbeat") {
+      const res: MonitorTestResult = {
+        ok: true,
+        status: "up",
+        responseTime: null,
+        error: "Backup Heartbeat monitors are passive — save the monitor to get your ping URL and test it with curl or PowerShell.",
+        checkedAt: iso(Date.now()),
+      };
+      return json(res);
+    }
 
     if (validated.value.runner === "agent") {
       const res: MonitorTestResult = {
@@ -266,7 +295,12 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
       ) {
         return json({ error: "Forbidden" }, 403);
       }
-      return json({ monitor });
+      const isAdmin = canManageConfig(session);
+      const tokenMap =
+        isAdmin && monitor.config.type === "heartbeat"
+          ? await getWorkspaceHeartbeatTokenMap(env.DB, workspaceId, configEncryptionKey(env))
+          : new Map<string, string>();
+      return json({ monitor: sanitizeMonitorForClient(monitor, tokenMap.get(monitorId)) });
     }
 
     if (request.method === "PUT") {
@@ -284,14 +318,22 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
       const validated = validateSiteConfig(rawConfig);
       if (!validated.ok) return json({ error: validated.error }, 400);
 
-      const monitor = await upsertMonitor(env.DB, {
-        workspaceId,
-        deploymentId: sessionDeploymentId(session),
-        monitorId,
-        config: { ...validated.value, id: monitorId },
-      });
+      const encKey = configEncryptionKey(env);
+      const monitor = await upsertMonitor(
+        env.DB,
+        {
+          workspaceId,
+          deploymentId: sessionDeploymentId(session),
+          monitorId,
+          config: { ...validated.value, id: monitorId },
+        },
+        encKey,
+      );
       await rebuildWorkspaceSummary(env, workspaceId);
-      return json({ ok: true, monitor });
+      const tokenMap = monitor.config.type === "heartbeat"
+        ? await getWorkspaceHeartbeatTokenMap(env.DB, workspaceId, encKey)
+        : new Map<string, string>();
+      return json({ ok: true, monitor: sanitizeMonitorForClient(monitor, tokenMap.get(monitorId)) });
     }
 
     if (request.method === "PATCH") {
@@ -311,14 +353,22 @@ export async function handleConfigApi(request: Request, path: string, env: Env):
         ...(typeof patch.paused === "boolean" ? { paused: patch.paused } : {}),
         ...(typeof patch.public === "boolean" ? { public: patch.public } : {}),
       };
-      const monitor = await upsertMonitor(env.DB, {
-        workspaceId,
-        deploymentId: sessionDeploymentId(session),
-        monitorId,
-        config: nextConfig,
-      });
+      const encKey = configEncryptionKey(env);
+      const monitor = await upsertMonitor(
+        env.DB,
+        {
+          workspaceId,
+          deploymentId: sessionDeploymentId(session),
+          monitorId,
+          config: nextConfig,
+        },
+        encKey,
+      );
       await rebuildWorkspaceSummary(env, workspaceId);
-      return json({ ok: true, monitor });
+      const tokenMap = monitor.config.type === "heartbeat"
+        ? await getWorkspaceHeartbeatTokenMap(env.DB, workspaceId, encKey)
+        : new Map<string, string>();
+      return json({ ok: true, monitor: sanitizeMonitorForClient(monitor, tokenMap.get(monitorId)) });
     }
 
     if (request.method === "DELETE") {

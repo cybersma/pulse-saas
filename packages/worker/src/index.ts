@@ -13,6 +13,7 @@
 import type { Incident, SiteHistory, Summary } from "@blip/shared";
 import { handleAgentRoutes } from "./agent-api.js";
 import { handleConfigApi } from "./api.js";
+import { handleHeartbeatPing } from "./heartbeat-api.js";
 import {
   clearCookie,
   filterIncidents,
@@ -487,6 +488,16 @@ export default {
       }
       const agentRes = await handleAgentRoutes(request, path, env);
       if (agentRes) return agentRes;
+      return jsonResponse({ error: "not found" }, 404);
+    }
+
+    // --- inbound backup heartbeat ping endpoints (/api/ping/:token{,/start,/fail}) ---
+    if (path.startsWith("/api/ping/")) {
+      if (isStatusDomainRequest(request, env) || isDemoDomainRequest(request, env)) {
+        return jsonResponse({ error: "read-only public hostname" }, 403);
+      }
+      const pingRes = await handleHeartbeatPing(request, path, env);
+      if (pingRes) return pingRes;
       return jsonResponse({ error: "not found" }, 404);
     }
 

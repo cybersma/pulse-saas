@@ -112,6 +112,7 @@ function buildInstallCommands(origin: string, token: string): AgentInstallComman
     windowsMsiUrl: msiUrl,
     windowsMsiCommand: `msiexec /i pulse-agent-windows-amd64.msi PULSE_URL="${cleanOrigin}" PULSE_TOKEN="${token}" /qn`,
     linuxShell: `curl -fsSL "${cleanOrigin}/agent/install.sh" | sudo bash -s -- --token "${token}"`,
+    dockerCommand: `docker run -d --name cybersma-pulse-agent --restart unless-stopped -e PULSE_URL="${cleanOrigin}" -e PULSE_TOKEN="${token}" ghcr.io/cybersma/pulse-agent:latest`,
     uninstallWindows: `& ([scriptblock]::Create((irm "${cleanOrigin}/agent/install.ps1"))) -Uninstall`,
     uninstallLinux: `curl -fsSL "${cleanOrigin}/agent/install.sh" | sudo bash -s -- --uninstall`,
   };
@@ -482,7 +483,7 @@ export async function handleAgentRoutes(
     });
 
     const runtime = await loadWorkspaceRuntime(env.DB, agent.workspaceId, configEncryptionKey(env));
-    const monitors = buildAgentJobSites(runtime, agent.agentId, env);
+    const monitors = await buildAgentJobSites(runtime, agent.agentId, env);
     const body: AgentJobsResponse = {
       agentId: agent.agentId,
       workspaceId: agent.workspaceId,

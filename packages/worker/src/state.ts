@@ -5,7 +5,7 @@
  * detection (up→down) and for caching the slow SSL/domain probes lives here.
  */
 
-import type { DomainInfo, SslInfo, Status } from "@blip/shared";
+import type { DomainInfo, HeartbeatStatusInfo, MonitorMetrics, SslInfo, Status } from "@blip/shared";
 
 /** Per-site state carried between ticks. */
 export interface SiteState {
@@ -37,6 +37,10 @@ export interface SiteState {
   httpStatus?: number;
   /** Last error message. */
   error?: string;
+  /** Latest telemetry snapshot (SNMP CPU/RAM/Disk/Battery/Toner, etc.). */
+  metrics?: MonitorMetrics;
+  /** Latest Backup Heartbeat runtime metadata. */
+  heartbeat?: HeartbeatStatusInfo;
 }
 
 /**
