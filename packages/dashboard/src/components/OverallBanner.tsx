@@ -1,9 +1,8 @@
 import type { OverallStatus } from "@blip/shared";
-import { OVERALL_LABEL } from "@blip/shared";
 import { CheckCircle2, AlertTriangle, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { OVERALL_DISPLAY_STATUS } from "@/lib/format";
-import { relativeTime } from "@/lib/format";
+import { OVERALL_DISPLAY_STATUS, overallLabel, relativeTime } from "@/lib/format";
+import { useLang, tr } from "@/lib/i18n";
 
 const TONE: Record<OverallStatus, { wrap: string; icon: string }> = {
   operational: {
@@ -41,6 +40,7 @@ interface OverallBannerProps {
 
 /** The big "all systems operational" banner. */
 export function OverallBanner({ status, generatedAt, hero = false, className }: OverallBannerProps) {
+  const [lang] = useLang();
   const tone = TONE[status];
   return (
     <div
@@ -62,10 +62,12 @@ export function OverallBanner({ status, generatedAt, hero = false, className }: 
       </div>
       <div className="min-w-0">
         <p className={cn("font-semibold tracking-tight", hero ? "text-2xl" : "text-lg")}>
-          {OVERALL_LABEL[status]}
+          {overallLabel(status, lang)}
         </p>
         {generatedAt && (
-          <p className="text-sm text-muted-foreground">Updated {relativeTime(generatedAt)}</p>
+          <p className="text-sm text-muted-foreground">
+            {tr(lang, "Cập nhật", "Updated")} {relativeTime(generatedAt, lang)}
+          </p>
         )}
       </div>
     </div>

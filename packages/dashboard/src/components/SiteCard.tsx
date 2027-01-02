@@ -13,9 +13,11 @@ import {
   relativeTime,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { useLang, tr } from "@/lib/i18n";
 
 /** Overview grid card for a single monitored site. */
 export function SiteCard({ site }: { site: SiteSummary }) {
+  const [lang] = useLang();
   const ds = siteDisplayStatus(site);
   const ssl = site.ssl ? expiryChip(site.ssl.daysRemaining, site.ssl.expiringSoon) : null;
   const m = site.metrics;
@@ -77,14 +79,14 @@ export function SiteCard({ site }: { site: SiteSummary }) {
         <div className="flex items-end justify-between">
           <div>
             <p className="text-xs text-muted-foreground">
-              {site.type === "heartbeat" ? "Duration" : "Response"}
+              {site.type === "heartbeat" ? tr(lang, "Thời lượng", "Duration") : tr(lang, "Phản hồi", "Response")}
             </p>
             <p className="text-lg font-semibold tabular-nums">
               {responseMs(site.responseTime)}
             </p>
           </div>
           <div className="text-right">
-            <p className="text-xs text-muted-foreground">90-day uptime</p>
+            <p className="text-xs text-muted-foreground">{tr(lang, "Uptime 90 ngày", "90-day uptime")}</p>
             <p className={cn("text-lg font-semibold tabular-nums", uptimeColor(site.uptime90d))}>
               {uptimePct(site.uptime90d)}
             </p>
@@ -97,9 +99,9 @@ export function SiteCard({ site }: { site: SiteSummary }) {
           <span>
             {site.type === "heartbeat"
               ? site.heartbeat?.lastPingAt
-                ? `Last ping ${relativeTime(site.heartbeat.lastPingAt)}`
-                : "Waiting for first ping"
-              : `Checked ${relativeTime(site.lastChecked)}`}
+                ? `${tr(lang, "Ping gần nhất", "Last ping")} ${relativeTime(site.heartbeat.lastPingAt, lang)}`
+                : tr(lang, "Đang chờ ping đầu tiên", "Waiting for first ping")
+              : `${tr(lang, "Kiểm tra", "Checked")} ${relativeTime(site.lastChecked, lang)}`}
           </span>
           {ssl && (
             <span

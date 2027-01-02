@@ -1,6 +1,7 @@
 import { cn } from "@/lib/utils";
 import { StatusDot } from "@/components/StatusDot";
-import { STATUS_LABEL, STATUS_SOFT, type DisplayStatus } from "@/lib/format";
+import { statusLabel, STATUS_SOFT, type DisplayStatus } from "@/lib/format";
+import { useLang } from "@/lib/i18n";
 
 interface StatusBadgeProps {
   status: DisplayStatus;
@@ -9,6 +10,7 @@ interface StatusBadgeProps {
 
 /** Pill badge with a status dot + label. */
 export function StatusBadge({ status, className }: StatusBadgeProps) {
+  const [lang] = useLang();
   return (
     <span
       className={cn(
@@ -18,7 +20,7 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
       )}
     >
       <StatusDot status={status} />
-      {STATUS_LABEL[status]}
+      {statusLabel(status, lang)}
     </span>
   );
 }

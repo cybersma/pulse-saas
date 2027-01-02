@@ -30,9 +30,11 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { uptimePct, uptimeColor } from "@/lib/format";
 import { useLayoutSearch } from "@/components/AppLayout";
+import { useLang, tr } from "@/lib/i18n";
 import { overallStatus } from "@blip/shared";
 
 export default function Overview() {
+  const [lang] = useLang();
   const { data, error, loading, reload } = useSummary();
   const auth = useAuth();
   const { data: monitorsRes, reload: reloadMonitors } = useMonitors(auth.canManageConfig);
@@ -101,7 +103,7 @@ export default function Overview() {
   if (loading) {
     return (
       <div className="space-y-6">
-        <PageHeader title="Overview" description="Live health across every monitored target." />
+        <PageHeader title={tr(lang, "Tổng quan", "Overview")} description={tr(lang, "Tình trạng hoạt động trực tiếp của các hệ thống đang giám sát.", "Live health across every monitored target.")} />
         <Skeleton className="h-20 w-full rounded-xl" />
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
           {Array.from({ length: 5 }).map((_, i) => (
@@ -127,8 +129,8 @@ export default function Overview() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Overview"
-        description="Live health across every monitored target."
+        title={tr(lang, "Tổng quan", "Overview")}
+        description={tr(lang, "Tình trạng hoạt động trực tiếp của các hệ thống đang giám sát.", "Live health across every monitored target.")}
         actions={
           auth.canManageConfig ? (
             <>
@@ -157,21 +159,21 @@ export default function Overview() {
       <OverallBanner status={overall} generatedAt={data.generatedAt} />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-        <StatCard label="Total sites" value={totals.sites} icon={<Activity className="size-5" />} />
+        <StatCard label={tr(lang, "Tổng mục giám sát", "Total sites")} value={totals.sites} icon={<Activity className="size-5" />} />
         <StatCard
-          label="Up"
+          label={tr(lang, "Hoạt động", "Up")}
           value={totals.up}
           tone="text-up"
           icon={<ArrowUpCircle className="size-5 text-up" />}
         />
         <StatCard
-          label="Down"
+          label={tr(lang, "Gián đoạn", "Down")}
           value={totals.down}
           tone={totals.down > 0 ? "text-down" : undefined}
           icon={<ArrowDownCircle className="size-5 text-down" />}
         />
         <StatCard
-          label="Degraded"
+          label={tr(lang, "Chậm", "Degraded")}
           value={totals.degraded}
           tone={totals.degraded > 0 ? "text-degraded" : undefined}
           icon={<AlertTriangle className="size-5 text-degraded" />}
@@ -186,17 +188,17 @@ export default function Overview() {
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="text-lg font-semibold tracking-tight">
-          Sites
+          {tr(lang, "Danh sách giám sát", "Sites")}
           {filtered.length !== visibleSites.length && (
             <span className="ml-2 text-sm font-normal text-muted-foreground">
-              {filtered.length} of {visibleSites.length}
+              {filtered.length} / {visibleSites.length}
             </span>
           )}
         </h2>
         {groups.length > 0 && (
           <Select value={group} onValueChange={setGroup}>
             <SelectTrigger className="w-full sm:w-52">
-              <SelectValue placeholder="All groups" />
+              <SelectValue placeholder={tr(lang, "Tất cả nhóm", "All groups")} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All groups</SelectItem>

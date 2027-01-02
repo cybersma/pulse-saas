@@ -1,5 +1,7 @@
 import { formatDistanceToNowStrict, format, formatDuration, intervalToDuration } from "date-fns";
+import { vi as viLocale } from "date-fns/locale";
 import type { Status, OverallStatus, SiteSummary } from "@blip/shared";
+import { getLang, type PulseLang } from "@/lib/i18n";
 
 // ---------------------------------------------------------------------------
 // Status presentation maps
@@ -13,11 +15,35 @@ export function siteDisplayStatus(site: Pick<SiteSummary, "status" | "paused">):
 }
 
 export const STATUS_LABEL: Record<DisplayStatus, string> = {
-  up: "Operational",
-  degraded: "Degraded",
-  down: "Down",
-  paused: "Paused",
+  up: "Hoạt động",
+  degraded: "Chậm",
+  down: "Gián đoạn",
+  paused: "Tạm dừng",
 };
+
+export function statusLabel(status: DisplayStatus, lang: PulseLang = getLang()): string {
+  if (lang === "en") {
+    return { up: "Operational", degraded: "Degraded", down: "Down", paused: "Paused" }[status];
+  }
+  return { up: "Hoạt động", degraded: "Chậm", down: "Gián đoạn", paused: "Tạm dừng" }[status];
+}
+
+export function overallLabel(status: OverallStatus, lang: PulseLang = getLang()): string {
+  if (lang === "en") {
+    return {
+      operational: "All systems operational",
+      degraded: "Degraded performance",
+      partial_outage: "Partial outage",
+      major_outage: "Major outage",
+    }[status];
+  }
+  return {
+    operational: "Tất cả hệ thống ổn định",
+    degraded: "Hiệu năng suy giảm",
+    partial_outage: "Gián đoạn một phần",
+    major_outage: "Sự cố diện rộng",
+  }[status];
+}
 
 /** Tailwind text color class per status. */
 export const STATUS_TEXT: Record<DisplayStatus, string> = {
@@ -89,11 +115,14 @@ export function responseMs(ms: number | null | undefined): string {
 // Time
 // ---------------------------------------------------------------------------
 
-/** "3 minutes ago" — safe against bad/empty dates. */
-export function relativeTime(iso: string | null | undefined): string {
+/** "3 minutes ago" / "3 phút trước" — safe against bad/empty dates. */
+export function relativeTime(iso: string | null | undefined, lang: PulseLang = getLang()): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
+  if (lang === "vi") {
+    return formatDistanceToNowStrict(d, { addSuffix: true, locale: viLocale });
+  }
   return `${formatDistanceToNowStrict(d)} ago`;
 }
 

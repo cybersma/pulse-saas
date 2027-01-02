@@ -10,6 +10,68 @@
  *     dashboard assets.
  */
 
+const ISO_TS_KEYS = new Set(["generatedAt", "lastChecked", "lastPingAt", "t", "startedAt", "resolvedAt", "updatedAt"]);
+const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+function findLatestIsoMs(value: unknown): number {
+  let max = 0;
+  const walk = (v: unknown) => {
+    if (!v) return;
+    if (typeof v === "string") {
+      if (ISO_TS_RE.test(v)) {
+        const ms = Date.parse(v);
+        if (Number.isFinite(ms) && ms > max) max = ms;
+      }
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const item of v) walk(item);
+      return;
+    }
+    if (typeof v === "object") {
+      for (const [k, child] of Object.entries(v as Record<string, unknown>)) {
+        if (ISO_TS_KEYS.has(k) && typeof child === "string" && ISO_TS_RE.test(child)) {
+          const ms = Date.parse(child);
+          if (Number.isFinite(ms) && ms > max) max = ms;
+        } else if (typeof child === "object" && child !== null) {
+          walk(child);
+        }
+      }
+    }
+  };
+  walk(value);
+  return max;
+}
+
+function shiftIsoStrings(value: unknown, offsetMs: number): unknown {
+  if (!value || offsetMs === 0) return value;
+  if (Array.isArray(value)) return value.map((item) => shiftIsoStrings(item, offsetMs));
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, child] of Object.entries(value as Record<string, unknown>)) {
+      if (ISO_TS_KEYS.has(k) && typeof child === "string" && ISO_TS_RE.test(child)) {
+        const ms = Date.parse(child);
+        out[k] = Number.isFinite(ms) ? new Date(ms + offsetMs).toISOString() : child;
+      } else if (typeof child === "object" && child !== null) {
+        out[k] = shiftIsoStrings(child, offsetMs);
+      } else {
+        out[k] = child;
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function rebaseDemoPayloadTimestamps(payload: unknown, nowMs: number): unknown {
+  const anchorMs = findLatestIsoMs(payload);
+  if (!anchorMs) return payload;
+  const targetMs = nowMs - 60_000;
+  const offsetMs = targetMs - anchorMs;
+  if (Math.abs(offsetMs) < 30_000) return payload;
+  return shiftIsoStrings(payload, offsetMs);
+}
+
 import type { Incident, SiteHistory, Summary } from "@blip/shared";
 import { handleAgentRoutes } from "./agent-api.js";
 import { handleConfigApi } from "./api.js";
@@ -584,7 +646,20 @@ export default {
       const scope = scopeFor(effectiveSession, access);
       const publicCacheable = isAnonGet && scope === "public";
       const dataStartMs = Date.now();
-      const res = await serveData(path, env, workspaceId, scope, publicCacheable);
+      const rawRes = await serveData(path, env, workspaceId, scope, publicCacheable);
+      let res = rawRes;
+      if (demoMode && rawRes && rawRes.status === 200 && /^\/data\/(summary|incidents)\.json$|^\/data\/history\/.+\.json$/.test(path)) {
+        try {
+          const payload = await rawRes.clone().json() as Record<string, unknown>;
+          const rebased = rebaseDemoPayloadTimestamps(payload, Date.now());
+          const headers = new Headers(rawRes.headers);
+          headers.set("Content-Type", "application/json; charset=utf-8");
+          headers.set("Cache-Control", "public, max-age=30");
+          res = new Response(JSON.stringify(rebased), { status: 200, headers });
+        } catch {
+          res = rawRes;
+        }
+      }
       if (res) {
         if (!demoMode) {
           sharedPulseUsageBuffer.record(workspaceId, {

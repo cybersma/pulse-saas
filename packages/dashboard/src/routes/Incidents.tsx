@@ -9,10 +9,12 @@ import { IncidentRow } from "@/components/IncidentRow";
 import { EmptyState, ErrorState, TableSkeleton } from "@/components/States";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLayoutSearch } from "@/components/AppLayout";
+import { useLang, tr } from "@/lib/i18n";
 
 type Filter = "all" | "open" | "resolved";
 
 export default function Incidents() {
+  const [lang] = useLang();
   const { data, error, loading, reload } = useIncidents();
   const { data: summary } = useSummary();
   const auth = useAuth();
@@ -55,16 +57,16 @@ export default function Incidents() {
   return (
     <div>
       <PageHeader
-        title="Incidents"
-        description="Outages, degradations and certificate alerts across your fleet."
+        title={tr(lang, "Sự cố", "Incidents")}
+        description={tr(lang, "Sự cố ngừng hoạt động, chậm phản hồi và cảnh báo chứng chỉ SSL.", "Outages, degradations and certificate alerts across your fleet.")}
         actions={
           <Tabs value={filter} onValueChange={(v) => setFilter(v as Filter)}>
             <TabsList>
-              <TabsTrigger value="all">All</TabsTrigger>
+              <TabsTrigger value="all">{tr(lang, "Tất cả", "All")}</TabsTrigger>
               <TabsTrigger value="open">
-                Open{openCount > 0 ? ` (${openCount})` : ""}
+                {tr(lang, "Đang mở", "Open")}{openCount > 0 ? ` (${openCount})` : ""}
               </TabsTrigger>
-              <TabsTrigger value="resolved">Resolved</TabsTrigger>
+              <TabsTrigger value="resolved">{tr(lang, "Đã xử lý", "Resolved")}</TabsTrigger>
             </TabsList>
           </Tabs>
         }

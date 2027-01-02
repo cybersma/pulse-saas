@@ -17,24 +17,27 @@ import { Logo } from "@/components/Logo";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
+import { LangToggle } from "@/components/ui/lang-toggle";
 import { Badge } from "@/components/ui/badge";
 import { useAuth, ROLE_LABEL } from "@/lib/auth";
 import { useSummary } from "@/lib/data";
+import { useLang, tr } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 interface NavItem {
   to: string;
-  label: string;
+  vi: string;
+  en: string;
   icon: typeof LayoutDashboard;
   end?: boolean;
 }
 
 const NAV: NavItem[] = [
-  { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
-  { to: "/sites", label: "Sites", icon: ListChecks },
-  { to: "/incidents", label: "Incidents", icon: AlertOctagon },
-  { to: "/status", label: "Status page", icon: Globe },
-  { to: "/settings", label: "Settings", icon: Settings },
+  { to: "/", vi: "Tổng quan", en: "Overview", icon: LayoutDashboard, end: true },
+  { to: "/sites", vi: "Trang giám sát", en: "Sites", icon: ListChecks },
+  { to: "/incidents", vi: "Sự cố", en: "Incidents", icon: AlertOctagon },
+  { to: "/status", vi: "Trang trạng thái", en: "Status page", icon: Globe },
+  { to: "/settings", vi: "Cài đặt", en: "Settings", icon: Settings },
 ];
 
 /** Shared layout context — exposes the global search query to child routes. */
@@ -48,11 +51,12 @@ export function useLayoutSearch(): string {
 
 function NavItems({ onNavigate }: { onNavigate?: () => void }) {
   const { authenticated } = useAuth();
+  const [lang] = useLang();
   // Settings is login-only; hide it from anonymous (public-dashboard) viewers.
   const items = NAV.filter((n) => authenticated || n.to !== "/settings");
   return (
     <nav className="flex flex-col gap-1">
-      {items.map(({ to, label, icon: Icon, end }) => (
+      {items.map(({ to, vi, en, icon: Icon, end }) => (
         <NavLink
           key={to}
           to={to}
@@ -68,7 +72,7 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
           }
         >
           <Icon className="size-4" />
-          {label}
+          {tr(lang, vi, en)}
           {to === "/status" && <ExternalLink className="ml-auto size-3.5 opacity-60" />}
         </NavLink>
       ))}
@@ -78,11 +82,12 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
 
 function UserChip() {
   const auth = useAuth();
+  const [lang] = useLang();
   // Dedicated public demo — link out to CyberSMA Portal instead of a login wall.
   if (auth.demoMode) {
     return (
       <a
-        href="https://cybersma.org/portal.html"
+        href="https://cybersma.org/portal.html?deploy=website-monitoring"
         target="_blank"
         rel="noreferrer"
         className="flex items-center gap-2.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-2 text-sm font-medium text-foreground transition-colors hover:bg-primary/10"
@@ -91,8 +96,8 @@ function UserChip() {
           <ExternalLink className="size-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-xs font-medium">Public demo</p>
-          <p className="truncate text-[10px] text-primary">Deploy your own →</p>
+          <p className="truncate text-xs font-medium">{tr(lang, "Bản demo công khai", "Public demo")}</p>
+          <p className="truncate text-[10px] text-primary">{tr(lang, "Triển khai miễn phí →", "Deploy your own →")}</p>
         </div>
       </a>
     );
@@ -148,6 +153,7 @@ export function AppLayout() {
   const [search, setSearch] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
   const auth = useAuth();
+  const [lang] = useLang();
   const { data: summary } = useSummary();
   const brandName = summary?.brand?.name;
 
@@ -203,11 +209,12 @@ export function AppLayout() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search sites…"
+              placeholder={tr(lang, "Tìm trang giám sát…", "Search sites…")}
               className="pl-9"
             />
           </div>
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex items-center gap-2">
+            <LangToggle />
             <ThemeToggle />
           </div>
         </header>
@@ -221,16 +228,20 @@ export function AppLayout() {
                     Demo
                   </Badge>
                   <span className="text-muted-foreground">
-                    Interactive read-only dashboard with sample 90-day uptime &amp; SSL data.
+                    {tr(
+                      lang,
+                      "Bảng điều khiển mẫu tương tác chỉ đọc với dữ liệu uptime & SSL 90 ngày.",
+                      "Interactive read-only dashboard with sample 90-day uptime & SSL data.",
+                    )}
                   </span>
                 </div>
                 <a
-                  href="https://cybersma.org/portal.html"
+                  href="https://cybersma.org/portal.html?deploy=website-monitoring"
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
                 >
-                  Deploy your own Pulse <ExternalLink className="size-3.5" />
+                  {tr(lang, "Triển khai Pulse miễn phí", "Deploy your own Pulse")} <ExternalLink className="size-3.5" />
                 </a>
               </div>
             )}

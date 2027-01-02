@@ -9,6 +9,8 @@ import { LoginScreen } from "@/components/LoginScreen";
 import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
+import { LangToggle } from "@/components/ui/lang-toggle";
+import { useLang, tr } from "@/lib/i18n";
 import { OverallBanner } from "@/components/OverallBanner";
 import { StatusBadge } from "@/components/StatusBadge";
 import { UptimeBar } from "@/components/UptimeBar";
@@ -78,6 +80,7 @@ function GroupSection({
 export default function Status() {
   const { data, error, loading, reload, unauthorized } = useSummary();
   const auth = useAuth();
+  const [lang] = useLang();
   const [showLogin, setShowLogin] = useState(false);
   useBrand(data?.brand);
 
@@ -170,6 +173,7 @@ export default function Status() {
                 </Button>
               )
             )}
+            <LangToggle />
             <ThemeToggle />
           </div>
         </div>
@@ -193,7 +197,9 @@ export default function Status() {
             <div className="space-y-8 animate-fade-in">
               {/* Hero */}
               <div className="text-center">
-                <h1 className="text-3xl font-bold tracking-tight">{brandName} Status</h1>
+                <h1 className="text-3xl font-bold tracking-tight">
+                  {tr(lang, `Trạng thái ${brandName}`, `${brandName} Status`)}
+                </h1>
                 {brand?.tagline && (
                   <p className="mx-auto mt-2 max-w-xl text-balance text-muted-foreground">
                     {brand.tagline}
@@ -207,7 +213,7 @@ export default function Status() {
               {activeIncidents.length > 0 && (
                 <section className="space-y-3">
                   <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                    Active incidents
+                    {tr(lang, "Sự cố đang mở", "Active incidents")}
                   </h2>
                   {activeIncidents.map((inc) => (
                     <IncidentRow key={inc.id} incident={inc} hideSite={auth.statusDomainOnly} />
@@ -230,7 +236,7 @@ export default function Status() {
               {recentIncidents.length > 0 && (
                 <section className="space-y-3">
                   <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                    Recent incidents
+                    {tr(lang, "Sự cố gần đây", "Recent incidents")}
                   </h2>
                   {recentIncidents.map((inc) => (
                     <IncidentRow key={inc.id} incident={inc} hideSite={auth.statusDomainOnly} />
@@ -239,7 +245,7 @@ export default function Status() {
               )}
 
               <p className="text-center text-xs text-muted-foreground">
-                Last updated {relativeTime(data.generatedAt)}
+                {tr(lang, "Cập nhật gần nhất", "Last updated")} {relativeTime(data.generatedAt, lang)}
               </p>
             </div>
           )}
