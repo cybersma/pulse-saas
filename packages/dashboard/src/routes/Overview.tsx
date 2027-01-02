@@ -201,7 +201,7 @@ export default function Overview() {
               <SelectValue placeholder={tr(lang, "Tất cả nhóm", "All groups")} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All groups</SelectItem>
+              <SelectItem value="all">{tr(lang, "Tất cả nhóm", "All groups")}</SelectItem>
               {groups.map((g) => (
                 <SelectItem key={g.id} value={g.id}>
                   {g.icon ? `${g.icon} ${g.name}` : g.name}
