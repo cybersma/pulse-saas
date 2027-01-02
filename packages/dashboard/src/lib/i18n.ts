@@ -72,6 +72,9 @@ export function setLang(next: PulseLang): void {
 export function useLang(): [PulseLang, (next: PulseLang) => void] {
   const [lang, setState] = useState<PulseLang>(() => getLang());
   useEffect(() => {
+    if (typeof document !== "undefined") document.documentElement.lang = lang;
+  }, [lang]);
+  useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ lang?: PulseLang }>).detail;
       const next = normalize(detail?.lang) ?? getLang();

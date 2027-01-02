@@ -136,20 +136,20 @@ export default function Overview() {
             <>
               {quota && quota.limit !== null && (
                 <Badge variant="secondary" className="py-1 text-xs tabular-nums">
-                  {quota.used} / {quota.limit} monitors
+                  {quota.used} / {quota.limit} {tr(lang, "mục giám sát", "monitors")}
                 </Badge>
               )}
               <Button
                 type="button"
                 disabled={limitReached}
-                title={limitReached ? `Limit reached (${quota?.used}/${quota?.limit})` : undefined}
+                title={limitReached ? tr(lang, `Đã đạt giới hạn (${quota?.used}/${quota?.limit})`, `Limit reached (${quota?.used}/${quota?.limit})`) : undefined}
                 onClick={() => {
                   setPrefill(undefined);
                   setFormOpen(true);
                 }}
               >
                 <Plus className="size-4" />
-                Add monitor
+                {tr(lang, "Thêm mục giám sát", "Add monitor")}
               </Button>
             </>
           ) : undefined
@@ -215,8 +215,8 @@ export default function Overview() {
       {filtered.length === 0 ? (
         search || group !== "all" ? (
           <EmptyState
-            title="No sites match your filter"
-            hint="Try a different search query or group."
+            title={tr(lang, "Không có mục giám sát phù hợp", "No sites match your filter")}
+            hint={tr(lang, "Hãy thử từ khóa hoặc nhóm khác.", "Try a different search query or group.")}
           />
         ) : auth.canManageConfig ? (
           <QuickCreateMonitorCard
@@ -228,8 +228,8 @@ export default function Overview() {
           />
         ) : (
           <EmptyState
-            title="No monitors configured yet"
-            hint="Ask a workspace admin to add monitors from the Pulse dashboard."
+            title={tr(lang, "Chưa có mục giám sát nào", "No monitors configured yet")}
+            hint={tr(lang, "Liên hệ quản trị viên workspace để thêm mục giám sát từ trang Pulse.", "Ask a workspace admin to add monitors from the Pulse dashboard.")}
           />
         )
       ) : (

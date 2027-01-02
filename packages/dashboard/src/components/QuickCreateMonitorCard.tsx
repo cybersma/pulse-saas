@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { createMonitor, testMonitorConfig } from "@/lib/api";
 import { useToast } from "@/components/ToastProvider";
+import { useLang, tr } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 interface QuickCreateMonitorCardProps {
@@ -23,6 +24,7 @@ export function QuickCreateMonitorCard({
   onOpenAdvanced,
 }: QuickCreateMonitorCardProps) {
   const { toast } = useToast();
+  const [lang] = useLang();
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [ssl, setSsl] = useState(true);
@@ -35,7 +37,7 @@ export function QuickCreateMonitorCard({
     setError(null);
     setTestResult(null);
     if (!name.trim() || !url.trim()) {
-      setError("Enter both a monitor name and target URL first.");
+      setError(tr(lang, "Vui lòng nhập tên mục giám sát và đường dẫn URL trước.", "Enter both a monitor name and target URL first."));
       return;
     }
     setTesting(true);
@@ -49,7 +51,7 @@ export function QuickCreateMonitorCard({
       });
       setTestResult(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Test check failed");
+      setError(err instanceof Error ? err.message : tr(lang, "Kiểm tra thử thất bại", "Test check failed"));
     } finally {
       setTesting(false);
     }
@@ -69,19 +71,19 @@ export function QuickCreateMonitorCard({
       });
       toast({
         tone: "success",
-        title: `Added "${res.monitor.config.name}"`,
+        title: tr(lang, `Đã thêm "${res.monitor.config.name}"`, `Added "${res.monitor.config.name}"`),
         description: res.checkResult
-          ? `Initial check: ${res.checkResult.status.toUpperCase()}${
+          ? `${tr(lang, "Kiểm tra lần đầu", "Initial check")}: ${res.checkResult.status.toUpperCase()}${
               res.checkResult.responseTime != null ? ` (${res.checkResult.responseTime} ms)` : ""
             }`
-          : "Monitoring started.",
+          : tr(lang, "Đã bắt đầu giám sát.", "Monitoring started."),
       });
       setName("");
       setUrl("");
       setTestResult(null);
       onCreated?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create monitor");
+      setError(err instanceof Error ? err.message : tr(lang, "Không thể tạo mục giám sát", "Could not create monitor"));
     } finally {
       setSaving(false);
     }
@@ -90,9 +92,13 @@ export function QuickCreateMonitorCard({
   return (
     <Card className="border-primary/30">
       <CardHeader>
-        <CardTitle className="text-lg">Add your first monitor</CardTitle>
+        <CardTitle className="text-lg">{tr(lang, "Thêm mục giám sát đầu tiên", "Add your first monitor")}</CardTitle>
         <CardDescription>
-          Enter a website or API endpoint to start checking uptime, latency, and SSL certificates every 5 minutes.
+          {tr(
+            lang,
+            "Nhập địa chỉ website hoặc API để tự động kiểm tra uptime, độ trễ và chứng chỉ SSL mỗi 5 phút.",
+            "Enter a website or API endpoint to start checking uptime, latency, and SSL certificates every 5 minutes.",
+          )}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -100,19 +106,19 @@ export function QuickCreateMonitorCard({
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <label htmlFor="quick-name" className="text-xs font-medium">
-                Monitor name <span className="text-down">*</span>
+                {tr(lang, "Tên mục giám sát", "Monitor name")} <span className="text-down">*</span>
               </label>
               <Input
                 id="quick-name"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Company Website"
+                placeholder={tr(lang, "vd: Website công ty", "e.g. Company Website")}
               />
             </div>
             <div className="space-y-1.5">
               <label htmlFor="quick-url" className="text-xs font-medium">
-                Target URL <span className="text-down">*</span>
+                {tr(lang, "Đường dẫn URL", "Target URL")} <span className="text-down">*</span>
               </label>
               <Input
                 id="quick-url"
@@ -127,7 +133,7 @@ export function QuickCreateMonitorCard({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
               <Switch checked={ssl} onCheckedChange={setSsl} />
-              <span>Also monitor TLS/SSL certificate expiry</span>
+              <span>{tr(lang, "Theo dõi thời hạn chứng chỉ TLS/SSL", "Also monitor TLS/SSL certificate expiry")}</span>
             </label>
             {onOpenAdvanced && (
               <Button
@@ -138,7 +144,7 @@ export function QuickCreateMonitorCard({
                 onClick={() => onOpenAdvanced({ name, url })}
               >
                 <SlidersHorizontal className="size-3.5" />
-                Advanced options (TCP, headers, JSON assertions)
+                {tr(lang, "Tùy chọn nâng cao (TCP, headers, JSON)", "Advanced options (TCP, headers, JSON assertions)")}
               </Button>
             )}
           </div>
@@ -177,7 +183,7 @@ export function QuickCreateMonitorCard({
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" disabled={saving}>
               {saving ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
-              Start monitoring
+              {tr(lang, "Bắt đầu giám sát", "Start monitoring")}
             </Button>
             <Button
               type="button"
@@ -186,7 +192,7 @@ export function QuickCreateMonitorCard({
               disabled={saving || testing}
             >
               {testing ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
-              Test check
+              {tr(lang, "Kiểm tra thử", "Test check")}
             </Button>
           </div>
         </form>

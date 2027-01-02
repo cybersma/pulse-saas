@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { LangToggle } from "@/components/ui/lang-toggle";
 import { Badge } from "@/components/ui/badge";
-import { useAuth, ROLE_LABEL } from "@/lib/auth";
+import { useAuth, roleLabel } from "@/lib/auth";
 import { useSummary } from "@/lib/data";
 import { useLang, tr } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -130,7 +130,7 @@ function UserChip() {
         <p className="truncate text-xs font-medium">{label}</p>
         {auth.role && (
           <Badge variant="muted" className="mt-0.5 px-1.5 py-0 text-[10px]">
-            {ROLE_LABEL[auth.role]}
+            {roleLabel(auth.role, lang)}
           </Badge>
         )}
       </div>

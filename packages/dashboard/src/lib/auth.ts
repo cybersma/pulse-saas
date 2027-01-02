@@ -48,6 +48,18 @@ export const ROLE_LABEL: Record<Role, string> = {
   VIEWER: "Viewer",
 };
 
+export function roleLabel(role: Role, lang: "vi" | "en"): string {
+  if (lang === "en") return ROLE_LABEL[role] ?? role;
+  return (
+    {
+      SUPER_ADMIN: "Quản trị viên",
+      ADMIN: "Quản trị viên",
+      CLIENT: "Khách hàng",
+      VIEWER: "Chỉ xem",
+    }[role] ?? role
+  );
+}
+
 export const ROLE_DESCRIPTION: Record<Role, string> = {
   SUPER_ADMIN: "Full access to every site, group, monitor, and workspace configuration.",
   ADMIN: "Manage monitors, groups, branding, and notification channels across the workspace.",
